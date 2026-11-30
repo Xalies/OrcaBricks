@@ -4,7 +4,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "OrcaBricks Prime Tower"
-# description = "Rebuilds the prime tower as stackable, LEGO(R) compatible building bricks so purge filament becomes something useful."
+# description = "Rebuilds the prime tower as stackable building bricks so purge filament becomes something useful."
 # author = "Sonny Gilbert"
 # version = "0.6.8"
 # ///
