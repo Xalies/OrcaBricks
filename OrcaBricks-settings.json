@@ -23,6 +23,7 @@
   "spacer_density": 0.25,
   "spacer_interface_density": 0.5,
   "scaffold_density": 0.15,
+  "scaffold_side_clearance": 0.25,
   "scaffold_brick_extra_g": 0.75,
   "stud_clearance": 0.09,
   "stud_diameter": 4.8,

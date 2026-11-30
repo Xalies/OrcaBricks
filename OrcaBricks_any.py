@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Rebuilds the prime tower as stackable building bricks so purge filament becomes something useful."
 # author = "Sonny Gilbert"
-# version = "0.6.8"
+# version = "0.6.10"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
 
-PLUGIN_VERSION = "0.6.8"
+PLUGIN_VERSION = "0.6.10"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -53,6 +53,7 @@ DEFAULTS: dict = {
     "spacer_density": 0.25,
     "spacer_interface_density": 0.5,
     "scaffold_density": 0.15,
+    "scaffold_side_clearance": 0.25,
     "scaffold_brick_extra_g": 0.75,
     "stud_clearance": 0.09,
     "stud_diameter": 4.8,
@@ -83,6 +84,7 @@ TUNING_LIMITS = {
     "spacer_density": (0.05, 1.0),
     "spacer_interface_density": (0.05, 1.0),
     "scaffold_density": (0.05, 1.0),
+    "scaffold_side_clearance": (0.0, 1.0),
     "scaffold_brick_extra_g": (0.0, math.inf),
     "socket_mouth_relief": (0.0, math.inf),
     "spacer_stud_relief": (0.0, math.inf),
@@ -530,7 +532,7 @@ def zigzag(x0, y0, x1, y1, w, along_y, z, t, kind):
     return [Path(pts, z, sp, t, kind)]
 
 
-def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None):
+def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None, gaps=()):
     # Trim straight fill lines around the circular openings.
     paths = []
     if x1 - x0 < 0.3 or y1 - y0 < 0.3:
@@ -541,7 +543,7 @@ def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None):
     bw = bead_w or spacing
     positions = [low + spacing * (k + 0.5) for k in range(count)]
     for k, pos in enumerate(positions):
-        cuts = []
+        cuts = list(gaps)
         for cx, cy, r in holes:
             cross, center = (cx, cy) if along_y else (cy, cx)
             delta = abs(pos - cross)
@@ -572,6 +574,23 @@ def _subtract(a, b, cuts):
                 nxt.append((c1, s1))
         segs = nxt
     return segs
+
+
+def spacer_cross_ties(x0, y0, x1, y1, holes, w, along_y, z, t):
+    # Bridge from wall to wall between stud rows so short runs have an anchor.
+    if x1 - x0 < 0.3 or y1 - y0 < 0.3:
+        return [], []
+    lo, hi, start, end = (x0, x1, y0, y1) if along_y else (y0, y1, x0, x1)
+    stud_axes = ((x, y, r) if along_y else (y, x, r) for x, y, r in holes)
+    cuts = [(center - radius, center + radius) for cross, center, radius in stud_axes
+            if cross + radius > lo and cross - radius < hi]
+    positions = [(a + b) / 2 for a, b in _subtract(start, end, cuts)
+                 if a > start + 1e-6 and b < end - 1e-6]
+    ties = [Path([(lo, pos), (hi, pos)] if along_y else [(pos, lo), (pos, hi)],
+                 z, w, t, "spacer") for pos in positions]
+    # Let the ends touch the ties without printing over their centerlines.
+    end_gap = w * 0.9
+    return ties, [(pos - end_gap, pos + end_gap) for pos in positions]
 
 
 def socket_entry_paths(x0, y0, x1, y1, studs, r, w, z, t):
@@ -664,15 +683,15 @@ class LayerSpec:
     v: float = 0.0  # Halfway through this layer, measured from the brick base.
     spacer_top: bool = False
     spacer_last: bool = False
-    spacer_ring_clearance: float | None = None
+    spacer_stud_clearance: float | None = None
     spacer_cap: bool = False
     stud_tip_inset: float = 0.0
     socket_roof: bool = False
     socket_entry: int = 0
 
 
-def spacer_ring_limits(st, capped):
-    # Leave extra room around the stud but keep the ring inside its stud cell.
+def spacer_clearance_limits(st, capped):
+    # Leave room around the stud and space for the grid between studs.
     available = PITCH / 2 - EDGE - st["stud_diameter"] / 2 - st["line_width"]
     relief = st["spacer_stud_relief"]
     outer = min(st["spacer_clearance"] + relief, available)
@@ -772,12 +791,12 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
             last.spacer_last = True
             last.spacer_cap = use_cap
             if lower_gap >= last.t - 1e-6:
-                # Step the spacer rings inward as they rise so each has support.
+                # Bring the straight runs closer to the studs as the grid rises.
                 width = settings["line_width"]
-                inner, outer = spacer_ring_limits(settings, use_cap)
+                inner, outer = spacer_clearance_limits(settings, use_cap)
                 if outer > 0:
                     for remaining, s in enumerate(reversed(spacer_layers)):
-                        s.spacer_ring_clearance = min(outer, inner + remaining * width / 3)
+                        s.spacer_stud_clearance = min(outer, inner + remaining * width / 3)
         if spacer_layers:
             spacer_layers[0].spacer_top = True
         return kind, end, sp
@@ -963,37 +982,33 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
         d = w / 2
         sd = min(1.0, max(spacer_d, 0.05))
         studs = [(sx, sy) for b in bricks for (sx, sy) in b.top_studs()]
-        sp_paths = []
-        ring_clearance = spec.spacer_ring_clearance
-        if ring_clearance is None and spec.spacer_last and sz - t >= z - 1e-6:
-            inner, _ = spacer_ring_limits(st, spec.spacer_cap)
-            ring_clearance = inner if inner > 0 else None
-        if ring_clearance is not None:
-            r0 = stud_r + ring_clearance
-            for (sx, sy) in studs:
-                sp_paths += ring_paths(sx, sy, r0, r0 + w, w, sz, t, "spacer")
-            holes = [(sx, sy, r0 + w) for (sx, sy) in studs]
-        else:
-            hole_r = stud_r + st["spacer_clearance"] + st["spacer_stud_relief"]
-            holes = [(sx, sy, hole_r) for (sx, sy) in studs]
+        spacer_edges, spacer_ties, sp_paths = [], [], []
+        clearance = spec.spacer_stud_clearance
+        if clearance is None and spec.spacer_last and sz - t >= z - 1e-6:
+            clearance, _ = spacer_clearance_limits(st, spec.spacer_cap)
+        if clearance is None or clearance <= 0:
+            clearance = st["spacer_clearance"] + st["spacer_stud_relief"]
+        # Stop each line half a bead short of the clearance around the stud.
+        holes = [(sx, sy, stud_r + clearance + d) for (sx, sy) in studs]
         along_y = spec.idx % 2 == 0
         cap_paths = []
         cap_z = sz + t
         for (rx0, ry0, rx1, ry1) in [b.outer for b in bricks] + [s.outer for s in scaffold]:
             x0, y0, x1, y1 = rx0 + w, ry0 + w, rx1 - w, ry1 - w
-            sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t, "spacer", bead_w=w)
-            sp_paths.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d), sz, w, t, "spacer"))
+            ties, gaps = spacer_cross_ties(x0, y0, x1, y1, holes, w, along_y, sz, t)
+            spacer_edges.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d), sz, w, t, "spacer"))
+            spacer_ties.extend(ties)
+            sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t, "spacer", bead_w=w, gaps=gaps)
             if spec.spacer_cap:
                 cap_paths.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d),
                                       cap_z, w, t, "spacer_cap"))
                 # Cross the grid underneath so the cap has support along each line.
                 cap_paths += zigzag(x0, y0, x1, y1, w, not along_y, cap_z, t, "spacer_cap")
-        for q in sp_paths:
-            q.grp = -2
-        # Keep the cap separate so the sorter finishes the lower grid first.
-        for q in cap_paths:
-            q.grp = -3
-        paths += sp_paths + cap_paths
+        # Print the edges and ties first so the short runs have a place to land.
+        for group, group_paths in ((-2, spacer_edges), (-4, spacer_ties), (-5, sp_paths), (-3, cap_paths)):
+            for path in group_paths:
+                path.grp = group
+            paths.extend(group_paths)
     return paths
 
 
@@ -1400,8 +1415,9 @@ def subtract_rect(rect, cut):
     return [r for r in pieces if r[2] - r[0] > 1e-6 and r[3] - r[1] > 1e-6]
 
 
-def uncovered_support(lower, upper, min_span):
-    occupied = [b.outer for b in lower]
+def uncovered_support(lower, upper, min_span, side_clearance=0.0):
+    occupied = [(x0 - side_clearance, y0 - side_clearance, x1 + side_clearance, y1 + side_clearance)
+                for x0, y0, x1, y1 in (b.outer for b in lower)]
     patches = []
     for b in upper:
         remaining = [b.outer]
@@ -1414,6 +1430,25 @@ def uncovered_support(lower, upper, min_span):
                 patches.append(SupportPatch(r))
                 occupied.append(r)
     return patches
+
+
+def scaffold_with_clearance(scaffold, bricks, st):
+    clearance = st["scaffold_side_clearance"]
+    if not scaffold or not bricks or clearance <= 0:
+        return scaffold
+    # Trim the printed support beside the bricks, including its breakaway cap.
+    min_span = 0.6 + 0.65 * st["line_width"]
+    result = []
+    for patch in scaffold:
+        trimmed = uncovered_support(bricks, [patch], min_span - 1e-6, clearance)
+        if not trimmed:
+            # Keep room for at least one scaffold line on narrow supports.
+            x0, y0, x1, y1 = patch.outer
+            spare_span = min(x1 - x0, y1 - y0) - min_span
+            smaller_gap = min(clearance, max(0.0, spare_span / 2))
+            trimmed = uncovered_support(bricks, [patch], min_span - 1e-6, smaller_gap)
+        result.extend(trimmed)
+    return result
 
 
 def scaffold_brick_candidates(support, sizes, min_span):
@@ -1474,7 +1509,7 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
 
     def key_of(s):
         return ("socket" if s.region == "cavity" and s.v < st["socket_depth"] else s.region, s.spacer, s.spacer_top,
-                s.first, s.spacer_last, s.spacer_ring_clearance, s.spacer_cap, s.socket_roof, bool(s.socket_entry),
+                s.first, s.spacer_last, s.spacer_stud_clearance, s.spacer_cap, s.socket_roof, bool(s.socket_entry),
                 round(s.stud_tip_inset, 5))
 
     for li in sorted(specs):
@@ -1575,7 +1610,8 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
             _, a, f = elem_cost(e, c)
             above = max(counts[e + 1:], default=0)
             if above > c:
-                extra = scaf_rate(scaf_rects(cells_of[c], cells_of[above]))
+                support = scaf_rects(cells_of[c], cells_of[above])
+                extra = scaf_rate(scaffold_with_clearance(support, cells_of[c], st))
                 a += extra * sum(specs[li].t for li in by_elem.get(e, []))
             est += a
             finish += f
@@ -2028,7 +2064,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     def height_layer_cost(spec):
         socket_layer = spec.region == "cavity" and spec.v < socket_depth
         key = (spec.region, socket_layer, round(spec.t, 6), spec.idx % 2, spec.deck_n % 2,
-               spec.first, spec.spacer, spec.spacer_top, spec.spacer_last, spec.spacer_ring_clearance,
+               spec.first, spec.spacer, spec.spacer_top, spec.spacer_last, spec.spacer_stud_clearance,
                spec.spacer_cap, spec.socket_roof, bool(spec.socket_entry), round(spec.stud_tip_inset, 5),
                spec.spacer_z - spec.z >= spec.t - 1e-6)
         if key not in capacities:
@@ -2057,6 +2093,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         return layer_paths(spec, pieces, st, d, scaf)
 
     def plan_element(specs, e_layers, pieces, scaffold):
+        scaffold = scaffold_with_clearance(scaffold, pieces, st)
         out = {}
         k_worst = (1.0, e_layers[0])
         for li in e_layers:
@@ -3002,6 +3039,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
     <summary>Fill and support</summary>
     <div class="tuning-grid">
       <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
+      <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
       <label class="tuning-field">Extra filament to replace scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>Allowance for the whole tower. Set 0 to use the existing budget.</small></label>
       <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
     </div>

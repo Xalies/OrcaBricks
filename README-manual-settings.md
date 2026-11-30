@@ -1,6 +1,6 @@
 # OrcaBricks manual settings
 
-Use this guide to run OrcaBricks 0.6.8 as a standalone post-processing script. You’ll need Python 3.12 or newer, [OrcaBricks_any.py](OrcaBricks_any.py), and the [settings template](OrcaBricks-settings.json). Save the script and JSON file in a folder you can write to.
+Use this guide to run OrcaBricks as a standalone post-processing script. You’ll need Python 3.12 or newer, [OrcaBricks_any.py](OrcaBricks_any.py), and the [settings template](OrcaBricks-settings.json). Save the script and JSON file in a folder you can write to.
 
 ## Set up in Bambu Studio
 
@@ -97,6 +97,7 @@ To limit the tower to specific footprints, use a comma-separated list such as `-
 | Setting | Default | What it controls |
 |---|---:|---|
 | `scaffold_density` | `0.15` | Fill density in the scaffold around pieces |
+| `scaffold_side_clearance` | `0.25` mm | Extra horizontal gap from 0 to 1 mm. Narrow supports may use less to keep a printable strip |
 | `scaffold_brick_extra_g` | `0.75` g | Extra filament allowance to replace scaffold with pieces. `0` uses the existing budget |
 | `max_hidden_flow` | `1.5` | Flow limit on hidden lines. `1.5` means 150% |
 | `line_width` | `0.45` mm | Extrusion line width for the pieces |
