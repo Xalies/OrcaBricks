@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Rebuilds the prime tower as stackable building bricks so purge filament becomes something useful."
 # author = "Sonny Gilbert"
-# version = "0.6.10"
+# version = "0.6.11"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
 
-PLUGIN_VERSION = "0.6.10"
+PLUGIN_VERSION = "0.6.11"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -99,7 +99,7 @@ EDGE = 0.1
 # Put extra purge into hidden lines so the fit surfaces keep their shape.
 INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
-NO_LINK = {"stud", "hole", "socket_bridge"}
+NO_LINK = {"stud", "tube", "pin", "hole", "socket_bridge"}
 
 
 def scaffold_paths(cells, z, t, d, w, along_y):
@@ -945,7 +945,22 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
                 holes = [(sx, sy, hr + w * 0.85) for (sx, sy) in studs_in]
                 paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, holes, z, t, "socket", bead_w=w)
                 return paths
-            paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, [], z, t, "fill", bead_w=w)
+            # Keep the old Solid core: fill around the hollow tubes and narrow pins.
+            cutouts = []
+            if b.nx > 1 or b.ny > 1:
+                narrow = b.nx == 1 or b.ny == 1
+                inner_r = 0.0 if narrow else stud_r
+                outer_r = (PITCH / 2 if narrow else PITCH * math.sqrt(2) / 2) - stud_r - c
+                kind = "pin" if narrow else "tube"
+                x_offsets = (0.5,) if b.nx == 1 else range(1, b.nx)
+                y_offsets = (0.5,) if b.ny == 1 else range(1, b.ny)
+                for i in x_offsets:
+                    for j in y_offsets:
+                        cx, cy = b.x + PITCH * i, b.y + PITCH * j
+                        if outer_r > inner_r and cx - outer_r >= ix0 - 0.3 and cy - outer_r >= iy0 - 0.3:
+                            paths += ring_paths(cx, cy, inner_r, outer_r, w, z, t, kind)
+                            cutouts.append((cx, cy, outer_r + w * 0.3))
+            paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, cutouts, z, t, "fill", bead_w=w)
         elif spec.region == "deck":
             d = w / 2
             paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, w, t, "deck_edge",
@@ -1060,7 +1075,12 @@ def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
             paths += ring_paths(cx, cy, 0, R, w, z, t, "fill")
         else:
             paths += ring_paths(cx, cy, R - wall, R, w, z, t, "wall")
-            paths += _disc_lines(cx, cy, R - wall - w * 0.25, w, along, [], z, t, "fill", w)
+            r_tube = PITCH * math.sqrt(2) / 2 - stud_r - c
+            cutouts = []
+            if not spec.socket_roof and r_tube > stud_r:
+                paths += ring_paths(cx, cy, stud_r, r_tube, w, z, t, "tube")
+                cutouts.append((cx, cy, r_tube + w * 0.3))
+            paths += _disc_lines(cx, cy, R - wall - w * 0.25, w, along, cutouts, z, t, "fill", w)
     elif spec.region == "deck":
         paths += _disc_lines(cx, cy, R - w, w, spec.deck_n % 2 == 0, [], z, t, "deck", w)
         paths += ring_paths(cx, cy, R - w, R, w, z, t, "deck_edge")
