@@ -4,7 +4,7 @@ Use this guide to run OrcaBricks 0.6.8 as a standalone post-processing script. Y
 
 ## Set up in Bambu Studio
 
-1. Turn on **Advanced** and open **Prepare → Process → Others → Post-processing scripts**.
+1. Click **Prepare**, turn on **Advanced**, and select the **Others** tab in the left settings sidebar. Scroll to **Post-processing scripts**.
 2. Paste the command below as a single line. Replace the paths with the full paths on your computer and keep the quotes.
 3. Save the Process preset. For the first test, slice a small multicolour model with **Prime tower** enabled.
 

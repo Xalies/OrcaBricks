@@ -8,15 +8,31 @@ The pieces you get depend on your tower size, layer height, and flush volumes. Y
 
 These steps use OrcaSlicer 2.5.2 with Python plugin support. [OrcaSlicer plugin setup guide](https://www.orcaslicer.com/wiki/plugins/plugins_getting_started)
 
-1. Open **File → Plugins** and look for **OrcaBricks Prime Tower** in the plugin browser. To install the file from this repository, use the arrow beside **Install plugin**, choose **Install local plugin**, and select [OrcaBricks_any.py](OrcaBricks_any.py).
-2. Turn on **Activate** for **OrcaBricks Prime Tower**.
-3. In **Prepare**, turn on **Advanced**. Go to **Process → Others → Slicing Pipeline Plugin**, click **Add plugin**, and select **Brick Prime Tower**.
-4. Enable **Prime tower** under **Process → Multimaterial** and save the Process preset.
+On Windows and Linux, click the main menu button beside **File** and choose **Plugins**. On macOS, choose **File → Plugins**.
+
+### Install from OrcaCloud
+
+1. Sign in to OrcaCloud. In the **Plugins** window, click **Install plugin** to open Plugin Hub. If the button shows **Install local plugin**, use its arrow to switch to **Install plugin** first.
+2. Search Plugin Hub for **OrcaBricks Prime Tower** and click **Subscribe**.
+3. Return to **Plugins** in OrcaSlicer. Click **Refresh** if needed, then check **Activate** for **OrcaBricks Prime Tower**. [OrcaCloud plugin guide](https://github.com/OrcaSlicer/OrcaSlicer/wiki/plugins_cloud)
+
+### Install manually
+
+1. Open [OrcaBricks_any.py on GitHub](https://github.com/Xalies/OrcaBricks/blob/main/OrcaBricks_any.py#file-metadata-and-controls) and click **Download raw file** to save the `.py` file.
+2. In the **Plugins** window, use the arrow beside the install button to select **Install local plugin**. Click **Install local plugin** to open the file picker, then select the downloaded `.py` file.
+3. Check **Activate** for **OrcaBricks Prime Tower** if needed.
+
+### Add OrcaBricks to a Process preset
+
+1. Click **Prepare** at the top of OrcaSlicer. In the left sidebar below **Filament**, select **Global** beside the **Process** heading. Set the three-position switch on that row to **Advanced** (middle) or **Expert** (right).
+2. Click **Others**, the rightmost tab below the preset dropdown. Scroll past **Post-processing Scripts** to **Slicing Pipeline Plugin**.
+3. Click **Add plugin**, choose **Brick Prime Tower — OrcaBricks Prime Tower**, then click **OK**.
+4. Click **Multimaterial** in the same row of tabs and turn on **Prime tower**. Click the disk icon beside the preset name to save the Process preset.
 
 ### Change settings
 
-- To change a **Process preset**, go to **Process → Others → Plugin Configuration → Capabilities → Configure…**. Edit the settings, click **Apply to preset**, then save the Process preset.
-- To change **global defaults**, go to **File → Plugins**, select **OrcaBricks Prime Tower**, then open **Config → Brick Prime Tower**. Edit the settings and click **Save**.
+- To change a **Process preset**, open the **Others** tab in the left sidebar on **Prepare**. Scroll to **Plugin Configuration**, just below **Slicing Pipeline Plugin**, and click **Configure…** beside **Capabilities**. Edit the settings, click **Apply to preset**, then save with the disk icon beside the preset name.
+- To change **global defaults**, select **OrcaBricks Prime Tower** in the **Plugins** window, then open **Config → Brick Prime Tower**. Edit the settings and click **Save**.
 
 ### Preview your bricks
 
