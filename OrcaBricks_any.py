@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Rebuilds the prime tower as stackable, LEGO(R) compatible building bricks so purge filament becomes something useful."
 # author = "Sonny Gilbert"
-# version = "0.6.6"
+# version = "0.6.8"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -16,32 +16,52 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from html import escape
 
-PLUGIN_VERSION = "0.6.6"
+PLUGIN_VERSION = "0.6.8"
+
+STUD_H = 1.7
+STUD_TIP_RADIUS = 0.2
+DECK_T = 1.0
+SOCKET_D = 2.3  # Leave room for the studs and a little sag inside the socket.
 
 
 DEFAULTS: dict = {
     "enabled": True,
     "allow_mixed_materials": False,
     "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1",
-    "brick_style": "auto",
     "allow_medium_bricks": True,
     "allow_plates": True,
     "allow_tiles": True,
     "allow_slopes": True,
     "allow_round": True,
-    "finish_last_brick": True,
+    "alternate_levels": True,
+    "finish_top_block": True,
     "line_width": 0.45,
     "brick_speed": 40.0,
     "first_layer_speed": 20.0,
+    "bridge_speed": 0.0,
     "travel_speed": 150.0,
     "max_purge_speed": 150.0,
     "brick_gap": 1.0,
     "breakaway_gap": 0.25,
-    "solid_spacer_cap": False,
+    "solid_spacer_cap": True,
+    "capped_stud_lift": 0.05,
+    "spacer_stud_relief": 0.15,
+    "spacer_density": 0.25,
+    "spacer_interface_density": 0.5,
+    "scaffold_density": 0.15,
+    "scaffold_brick_extra_g": 0.75,
     "stud_clearance": 0.09,
     "stud_diameter": 4.8,
+    "stud_height": STUD_H,
+    "stud_tip_radius": STUD_TIP_RADIUS,
+    "socket_depth": SOCKET_D,
+    "socket_entry_layers": 2,
+    "socket_mouth_relief": 0.0,
+    "deck_thickness": DECK_T,
     "spacer_clearance": 0.6,
     "brim_loops": 3,
     "max_hidden_flow": 1.5,
@@ -49,25 +69,35 @@ DEFAULTS: dict = {
     "z_lift": 0.6,
 }
 
+TUNING_LIMITS = {
+    "brick_gap": (0.0, math.inf),
+    "spacer_clearance": (0.0, math.inf),
+    "travel_speed": (1.0, math.inf),
+    "max_purge_speed": (1.0, math.inf),
+    "z_lift": (0.01, math.inf),
+    "socket_depth": (0.1, 3.0),
+    "deck_thickness": (0.1, 3.0),
+    "stud_height": (0.2, 3.0),
+    "stud_tip_radius": (0.0, 1.0),
+    "socket_entry_layers": (0, math.inf),
+    "spacer_density": (0.05, 1.0),
+    "spacer_interface_density": (0.05, 1.0),
+    "scaffold_density": (0.05, 1.0),
+    "scaffold_brick_extra_g": (0.0, math.inf),
+    "socket_mouth_relief": (0.0, math.inf),
+    "spacer_stud_relief": (0.0, math.inf),
+    "capped_stud_lift": (0.0, math.inf),
+    "bridge_speed": (0.0, math.inf),
+}
 PITCH = 8.0
 BRICK_H = 9.6
 MEDIUM_BRICK_H = 6.4
 PLATE_H = 3.2
-DECK_T = 1.0
-STUD_H = 1.7
-STUD_TIP_RADIUS = 0.2
 EDGE = 0.1
-SOCKET_D = 2.0  # Leave this much room for the studs underneath.
-
-FILL_MIN = 0.15
-SPACER_MIN = 0.25
-IFACE_D = 0.5
-SCAFFOLD_D = 0.15
-SOCK_MIN = 0.3
 # Put extra purge into hidden lines so the fit surfaces keep their shape.
-INTERNAL_KINDS = {"fill", "socket", "spacer", "scaffold"}
+INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
-NO_LINK = {"stud", "tube", "pin", "hole"}
+NO_LINK = {"stud", "hole", "socket_bridge"}
 
 
 def scaffold_paths(cells, z, t, d, w, along_y):
@@ -75,6 +105,20 @@ def scaffold_paths(cells, z, t, d, w, along_y):
     for ci, b in enumerate(cells):
         x0, y0, x1, y1 = b.outer
         x0, y0, x1, y1 = x0 + 0.3, y0 + 0.3, x1 - 0.3, y1 - 0.3
+        span = min(x1 - x0, y1 - y0)
+        if span < 2 * w + 0.3:
+            # A narrow support only needs one line down its middle.
+            bw = min(w, span)
+            if bw < 0.65 * w - 1e-6:
+                continue
+            if x1 - x0 > y1 - y0:
+                cy = (y0 + y1) / 2
+                pts = [(x0, cy), (x1, cy)]
+            else:
+                cx = (x0 + x1) / 2
+                pts = [(cx, y0), (cx, y1)]
+            paths.append(Path(pts, z, bw, t, "scaffold", 1000 + ci))
+            continue
         pp = clipped_lines(x0 + w, y0 + w, x1 - w, y1 - w, w / max(d, 0.05), along_y, [], z, t,
                            "scaffold", bead_w=w)
         pp.append(Path(rect_loop(x0 + w / 2, y0 + w / 2, x1 - w / 2, y1 - w / 2), z, w, t, "scaffold"))
@@ -84,23 +128,40 @@ def scaffold_paths(cells, z, t, d, w, along_y):
     return paths
 
 
+def setting_enabled(value):
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def load_settings(raw: dict | None) -> dict:
+    raw = raw or {}
     s = dict(DEFAULTS)
-    for k, v in (raw or {}).items():
+    for k, v in raw.items():
         if k not in DEFAULTS:
             continue
         d = DEFAULTS[k]
         try:
             if isinstance(d, bool):
-                s[k] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+                value = setting_enabled(v)
             elif isinstance(d, int):
-                s[k] = int(v)
+                value = int(v)
             elif isinstance(d, float):
-                s[k] = float(v)
+                value = float(v)
+                if not math.isfinite(value):
+                    continue
             else:
-                s[k] = str(v)
-        except (TypeError, ValueError):
+                value = str(v)
+            if k in TUNING_LIMITS:
+                low, high = TUNING_LIMITS[k]
+                if not low <= value <= high:
+                    continue
+            s[k] = value
+        except (TypeError, ValueError, OverflowError):
             pass
+    if "finish_top_block" not in raw and ("finish_last_brick" in raw or "extra_finish_visits" in raw):
+        old_finish = setting_enabled(raw.get("finish_last_brick", True))
+        s["finish_top_block"] = old_finish and setting_enabled(raw.get("extra_finish_visits", False))
+        if not old_finish:
+            s["_stop_at_last_purge"] = True
     return s
 
 
@@ -110,6 +171,8 @@ def parse_sizes(text: str) -> list[tuple[int, int]]:
         m = re.fullmatch(r"(\d+)\s*[xX*]\s*(\d+)", part.strip())
         if m:
             a, b = sorted((int(m.group(1)), int(m.group(2))))
+            if (a, b) in ((1, 6), (2, 6)):
+                continue
             if 1 <= a <= 8 and 1 <= b <= 16 and (a, b) not in out:
                 out.append((a, b))
     out.sort(key=lambda ab: -ab[0] * ab[1])
@@ -345,10 +408,12 @@ class Path:
     t: float
     kind: str
     grp: int = 0
+    front_edge: int | None = None
 
 
 def order_paths(paths):
     out = []
+    faces = []
     i = 0
     while i < len(paths):
         j = i
@@ -356,10 +421,14 @@ def order_paths(paths):
             j += 1
         run = paths[i:j]
         i = j
-        holes, outer, lines_, other = [], [], [], []
+        holes, bridges, outer, lines_, other = [], [], [], [], []
         for q in run:
-            if q.kind == "hole":
+            if q.kind == "slope_face":
+                faces.append(q)
+            elif q.kind == "hole":
                 holes.append(q)
+            elif q.kind in ("socket_entry", "socket_entry_fill", "socket_bridge"):
+                bridges.append(q)
             elif q.kind in ("wall", "deck_edge", "brim"):
                 outer.append(q)
             elif len(q.pts) == 2:
@@ -396,12 +465,13 @@ def order_paths(paths):
                 chain.append(q)
                 cx, cy = q.pts[-1]
             lines_ = chain
-        if holes:
+        if holes or bridges:
             # Print the walls and grid first so the hole rings have lines to land against.
-            out += outer + lines_ + other + holes
+            out += outer + bridges + lines_ + other + holes
         else:
             out += lines_ + other + outer
-    return out
+    # Finish the faces of all pieces together, after the rest of the layer.
+    return out + faces
 
 
 def circle(cx, cy, r, start_angle=0.0):
@@ -460,7 +530,7 @@ def zigzag(x0, y0, x1, y1, w, along_y, z, t, kind):
     return [Path(pts, z, sp, t, kind)]
 
 
-def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None, aligned=()):
+def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None):
     # Trim straight fill lines around the circular openings.
     paths = []
     if x1 - x0 < 0.3 or y1 - y0 < 0.3:
@@ -470,8 +540,6 @@ def clipped_lines(x0, y0, x1, y1, w, along_y, holes, z, t, kind, bead_w=None, al
     spacing = (high - low) / count
     bw = bead_w or spacing
     positions = [low + spacing * (k + 0.5) for k in range(count)]
-    if aligned:
-        positions = sorted([v for v in positions if all(abs(v - p) >= bw for p in aligned)] + list(aligned))
     for k, pos in enumerate(positions):
         cuts = []
         for cx, cy, r in holes:
@@ -504,6 +572,48 @@ def _subtract(a, b, cuts):
                 nxt.append((c1, s1))
         segs = nxt
     return segs
+
+
+def socket_entry_paths(x0, y0, x1, y1, studs, r, w, z, t):
+    # Run the long strips between the holes across the short side of the brick.
+    transpose = x1 - x0 < y1 - y0
+    if transpose:
+        x0, y0, x1, y1 = y0, x0, y1, x1
+        studs = [(y, x) for x, y in studs]
+
+    x_strips = _subtract(x0 - w / 2, x1 + w / 2, {(x - r, x + r) for x, _ in studs})
+    y_strips = _subtract(y0 - w / 2, y1 + w / 2, {(y - r, y + r) for _, y in studs})
+    paths = []
+
+    def add_strip(xlo, ylo, xhi, yhi, along_y):
+        for path in zigzag(xlo, ylo, xhi, yhi, w, along_y, z, t, "socket_entry"):
+            if len(path.pts) <= 4:
+                paths.append(path)
+                continue
+            # The middle of a strip can take more purge. Keep its edges at regular flow.
+            paths.extend((Path(path.pts[:2], z, path.w, t, "socket_entry"),
+                          Path(path.pts[1:-1], z, path.w, t, "socket_entry_fill"),
+                          Path(path.pts[-2:], z, path.w, t, "socket_entry")))
+
+    for a, b in x_strips:
+        add_strip(a, y0, b, y1, True)
+    # Fill the gaps between those strips with short runs that land on them.
+    overlap = w * 0.15
+    for a, b in _subtract(x0, x1, x_strips):
+        for ylo, yhi in y_strips:
+            add_strip(max(x0, a - overlap), ylo, min(x1, b + overlap), yhi, False)
+
+    # Short spans cut off the square corners and support the round rim higher up.
+    edge = r + w / 2
+    corner = edge * (math.sqrt(2) - 1)
+    for x, y in studs:
+        for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            ends = [(x + sx * edge, y + sy * corner), (x + sx * corner, y + sy * edge)]
+            paths.append(Path(ends, z, w, t, "socket_entry"))
+    if transpose:
+        for path in paths:
+            path.pts = [(y, x) for x, y in path.pts]
+    return paths
 
 
 def pack_bricks(w: float, h: float, sizes, gap: float):
@@ -557,22 +667,40 @@ class LayerSpec:
     spacer_ring_clearance: float | None = None
     spacer_cap: bool = False
     stud_tip_inset: float = 0.0
+    socket_roof: bool = False
+    socket_entry: int = 0
 
 
-def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
+def spacer_ring_limits(st, capped):
+    # Leave extra room around the stud but keep the ring inside its stud cell.
+    available = PITCH / 2 - EDGE - st["stud_diameter"] / 2 - st["line_width"]
+    relief = st["spacer_stud_relief"]
+    outer = min(st["spacer_clearance"] + relief, available)
+    inner = max(st["stud_clearance"], 0.20 if capped else 0.10) + relief
+    return min(outer, inner), outer
+
+
+def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, planning_limit=None):
     # Fit each brick's body, top and studs to the available slicer layers.
     allow_plates = settings["allow_plates"]
+    socket_depth = settings["socket_depth"]
+    stud_height = settings["stud_height"]
+    tip_radius = min(settings["stud_tip_radius"], stud_height, settings["stud_diameter"] / 2)
     notes = []
     specs = {}
     elements = []
+    # Consider the intended top shape, then stop it at the last stock visit.
+    planning_limit = max_layer if planning_limit is None else planning_limit
 
-    def simulate(start_idx, base, H, stud_h=STUD_H):
+    def simulate(start_idx, base, H, stud_h=stud_height):
         out = []
         i = start_idx
         top = base
         deck_n = 0
         n_in_elem = 0
-        while i <= max_layer:
+        # The deck must clear the socket even on a thin plate.
+        deck_start = max(H - settings["deck_thickness"], socket_depth)
+        while i <= planning_limit:
             Z, t = layers[i]
             if i == 0:
                 z = Z
@@ -581,13 +709,13 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
             else:
                 z = top + t
                 v_next_mid = (top + z) / 2 - base
-                if z > Z + 1e-6 and n_in_elem >= 2 and v_next_mid < H - DECK_T - t:
+                if z > Z + 1e-6 and n_in_elem >= 2 and v_next_mid < deck_start - t:
                     # Thin the body layers slightly to catch up after a breakaway gap.
                     z = max(Z, top + t * 0.9)
             mid = (max(top, base) + z) / 2 - base
             if mid >= H + stud_h:
                 return i, out
-            if mid < H - DECK_T:
+            if mid < deck_start:
                 region = "cavity"
             elif mid < H:
                 region = "deck"
@@ -595,10 +723,14 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
                 region = "studs"
             spec = LayerSpec(i, z, z - max(top, base) if n_in_elem else (z if i == 0 else t),
                              region, deck_n, i == 0, n_in_elem == 0, False, 0.0, -1, "", mid)
+            if start_idx > 0 and out and out[-1].v < socket_depth <= mid:
+                spec.socket_roof = True
+            if start_idx > 0 and mid < socket_depth and n_in_elem < settings["socket_entry_layers"]:
+                spec.socket_entry = n_in_elem + 1
             if region == "studs":
                 # Round just the tips so the studs start into the sockets more easily.
-                rise = max(0.0, min(STUD_TIP_RADIUS, mid - (H + stud_h - STUD_TIP_RADIUS)))
-                spec.stud_tip_inset = STUD_TIP_RADIUS - math.sqrt(STUD_TIP_RADIUS ** 2 - rise ** 2)
+                rise = max(0.0, min(tip_radius, mid - (H + stud_h - tip_radius)))
+                spec.stud_tip_inset = tip_radius - math.sqrt(tip_radius ** 2 - rise ** 2)
             out.append(spec)
             if region == "deck":
                 deck_n += 1
@@ -606,7 +738,7 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
             n_in_elem += 1
             i += 1
         if out and top - base >= H + stud_h - 0.05:
-            return max_layer + 1, out
+            return planning_limit + 1, out
         return None, out
 
     def legacy_choice(i, base):
@@ -624,23 +756,26 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
 
     def prepare(kind, end, sp):
         has_next = end is not None and end <= last_tower
+        use_cap = has_next and settings.get("solid_spacer_cap", DEFAULTS["solid_spacer_cap"]) and gap > 0
+        # Give the studs a little more room below the cap.
+        extra_lift = settings["capped_stud_lift"] / DEFAULTS["capped_stud_lift"] * min(0.05, gap / 6)
+        lower_gap = gap + extra_lift if use_cap else gap
         for s in sp:
             s.kind = kind
             if s.region == "studs" and (has_next or s.idx <= last_tower):
                 s.spacer = True
-                s.spacer_z = s.z + gap
+                s.spacer_z = s.z + lower_gap
         spacer_layers = [s for s in sp if s.spacer]
         if spacer_layers and has_next:
             last = spacer_layers[-1]
             last.spacer_top = True
             last.spacer_last = True
-            last.spacer_cap = settings.get("solid_spacer_cap", False) and gap > 0
-            if gap >= last.t - 1e-6:
+            last.spacer_cap = use_cap
+            if lower_gap >= last.t - 1e-6:
                 # Step the spacer rings inward as they rise so each has support.
                 width = settings["line_width"]
-                inner = max(settings["stud_clearance"], 0.1)
-                outer = min(settings["spacer_clearance"], PITCH / 2 - EDGE - settings["stud_diameter"] / 2 - width)
-                if outer >= inner:
+                inner, outer = spacer_ring_limits(settings, use_cap)
+                if outer > 0:
                     for remaining, s in enumerate(reversed(spacer_layers)):
                         s.spacer_ring_clearance = min(outer, inner + remaining * width / 3)
         if spacer_layers:
@@ -650,7 +785,9 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
     def next_base(sp):
         # Leave a gap on each side of the spacer and room for the optional cap.
         last = sp[-1]
-        return last.z + 2 * gap + (last.t if last.spacer_cap else 0.0)
+        if last.spacer_cap:
+            return last.spacer_z + gap + last.t
+        return last.z + 2 * gap
 
     if layer_cost is None:
         choices = []
@@ -664,9 +801,9 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
                 break
             i, base = end, next_base(sp)
     else:
-        heights = [("brick", BRICK_H, STUD_H), ("medium brick", MEDIUM_BRICK_H, STUD_H)]
+        heights = [("brick", BRICK_H, stud_height), ("medium brick", MEDIUM_BRICK_H, stud_height)]
         if allow_plates:
-            heights.append(("plate", PLATE_H, STUD_H))
+            heights.append(("plate", PLATE_H, stud_height))
             if settings["allow_tiles"]:
                 heights.append(("tile", PLATE_H, 0.0))
 
@@ -702,90 +839,98 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None):
         choices.reverse()
 
     for e_idx, (kind, end, sp) in enumerate(choices):
+        if sp[-1].idx > max_layer:
+            sp = sp[:max_layer - sp[0].idx + 1]
+            end = None
         elements.append({"kind": kind, "start": sp[0].idx, "end": end, "complete": end is not None})
         for s in sp:
             s.elem = e_idx
             specs[s.idx] = s
         if end is None:
-            why = "print ended" if max_layer == len(layers) - 1 else "'finish last brick' is off"
+            if max_layer == len(layers) - 1:
+                why = "print ended"
+            elif settings.get("_stop_at_last_purge"):
+                why = "stopped at the last purge layer"
+            elif settings["finish_top_block"]:
+                why = "no suitable travel for another tower visit"
+            else:
+                why = "prime tower ended"
             notes.append(f"top {kind} is unfinished ({why})")
     return specs, elements, notes
 
 
-def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, style=("tubes", 0.0), spacer_d=1.0,
-                scaffold=(), socket_support=()) -> list[Path]:
+def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, scaffold=()) -> list[Path]:
     w = st["line_width"]
     c = st["stud_clearance"]
     stud_r = st["stud_diameter"] / 2
+    socket_depth = st["socket_depth"]
     z, t = spec.z, spec.t
     paths: list[Path] = []
-    socket, fill = style[0], style[1]
-    sock_d = style[2] if len(style) > 2 else 1.0
+    bridge_socket = spec.socket_roof
 
     # Start the purge on throwaway scaffold when there is room for it.
     if scaffold and not spec.spacer and spec.region != "studs":
-        paths += scaffold_paths(scaffold, z, t, SCAFFOLD_D, w, spec.idx % 2 == 0)
+        paths += scaffold_paths(scaffold, z, t, st["scaffold_density"], w, spec.idx % 2 == 0)
 
     def _piece(b):
         paths = []
         if b.shape == "round":
-            paths += _round_piece(b, spec, style, w, c, stud_r, z, t)
+            paths += _round_piece(b, spec, w, c, stud_r, z, t, socket_depth)
             return paths
         x0, y0, x1, y1 = b.outer
+        front_edge = None
         if b.shape == "slope":
             lip = BRICK_H - (PITCH - EDGE)
             shift = min(max(0.0, spec.v - lip), PITCH - EDGE - w)
+            if shift > 0:
+                front_edge = 3 if b.axis == "x" else 0
             if b.axis == "y":
                 y0 += shift
             else:
                 x0 += shift
-        if spec.region == "cavity":
+        if spec.region == "cavity" or (bridge_socket and spec.region == "deck"):
             wall = (PITCH / 2 - stud_r - c) - EDGE
+            hr = stud_r + c
+            if spec.first:
+                # Open the bed-side lip while leaving at least one line of wall.
+                relief = min(st.get("_socket_mouth_relief", 0.0) + st["socket_mouth_relief"], max(0.0, wall - w))
+                hr += relief
+                wall -= relief
             n = max(1, int(round(wall / w)))
             lw = wall / n
             for k in reversed(range(n)):
                 d = lw * (k + 0.5)
-                paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, lw, t, "wall"))
+                paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, lw, t, "wall",
+                                  front_edge=front_edge if k == 0 else None))
             ix0, iy0, ix1, iy1 = x0 + wall + w * 0.25, y0 + wall + w * 0.25, x1 - wall - w * 0.25, y1 - wall - w * 0.25
             along = spec.idx % 2 == 0
-            if spec.v < SOCKET_D and socket == "holes":
-                # Cut stud holes into a grid when the purge needs more room.
-                hr = stud_r + c
+            if spec.v < socket_depth or bridge_socket:
+                # Leave room for the studs under the solid body.
                 studs_in = [(sx, sy) for (sx, sy) in b.studs() if x0 < sx < x1 and y0 < sy < y1]
+                if spec.socket_entry:
+                    paths += socket_entry_paths(ix0, iy0, ix1, iy1, studs_in, hr, w, z, t)
+                    return paths
+                if bridge_socket:
+                    # Each straight span lands on both sides of the ring below.
+                    openings = []
+                    for sx, sy in studs_in:
+                        radius = min(hr + w * 0.75, sx - x0 - w / 2, x1 - sx - w / 2,
+                                     sy - y0 - w / 2, y1 - sy - w / 2)
+                        openings.append((sx, sy, max(hr, radius)))
+                        if radius > hr:
+                            paths += _disc_lines(sx, sy, radius, w, along, [], z, t, "socket_bridge", w)
+                    paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, openings, z, t, "fill", bead_w=w)
+                    return paths
                 for (sx, sy) in studs_in:
                     paths += ring_paths(sx, sy, hr, hr + w, w, z, t, "hole")
                 holes = [(sx, sy, hr + w * 0.85) for (sx, sy) in studs_in]
-                paths += clipped_lines(ix0, iy0, ix1, iy1, w / max(sock_d, 0.05), along, holes, z, t, "socket",
-                                       bead_w=w)
+                paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, holes, z, t, "socket", bead_w=w)
                 return paths
-            def fits(cx, cy, r):
-                return cx - r >= ix0 - 0.3 and cy - r >= iy0 - 0.3
-            holes = []
-            if b.nx >= 2 and b.ny >= 2:
-                r_out = (PITCH * math.sqrt(2) - 2 * stud_r) / 2 - c
-                for i in range(1, b.nx):
-                    for j in range(1, b.ny):
-                        if fits(b.x + PITCH * i, b.y + PITCH * j, r_out):
-                            paths += ring_paths(b.x + PITCH * i, b.y + PITCH * j, stud_r, r_out, w, z, t, "tube")
-                            holes.append((b.x + PITCH * i, b.y + PITCH * j, r_out + w * 0.3))
-            elif b.nx == 1 and b.ny >= 2:
-                for j in range(1, b.ny):
-                    r = PITCH / 2 - stud_r - c
-                    if fits(b.x + PITCH / 2, b.y + PITCH * j, r):
-                        paths += ring_paths(b.x + PITCH / 2, b.y + PITCH * j, 0, r, w, z, t, "pin")
-                        holes.append((b.x + PITCH / 2, b.y + PITCH * j, r + w * 0.3))
-            elif b.ny == 1 and b.nx >= 2:
-                for i in range(1, b.nx):
-                    r = PITCH / 2 - stud_r - c
-                    if fits(b.x + PITCH * i, b.y + PITCH / 2, r):
-                        paths += ring_paths(b.x + PITCH * i, b.y + PITCH / 2, 0, r, w, z, t, "pin")
-                        holes.append((b.x + PITCH * i, b.y + PITCH / 2, r + w * 0.3))
-            if spec.v >= SOCKET_D and fill > 0:
-                # Start the extra fill above the space the studs need.
-                paths += clipped_lines(ix0, iy0, ix1, iy1, w / fill, along, holes, z, t, "fill", bead_w=w)
+            paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, [], z, t, "fill", bead_w=w)
         elif spec.region == "deck":
             d = w / 2
-            paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, w, t, "deck_edge"))
+            paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, w, t, "deck_edge",
+                              front_edge=front_edge))
             # Run the first top layer along the short side so it has less to bridge.
             short_is_y = (x1 - x0) >= (y1 - y0)
             along_y = short_is_y if spec.deck_n % 2 == 0 else not short_is_y
@@ -821,24 +966,22 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, style=("tubes", 
         sp_paths = []
         ring_clearance = spec.spacer_ring_clearance
         if ring_clearance is None and spec.spacer_last and sz - t >= z - 1e-6:
-            ring_clearance = max(c, 0.1)
+            inner, _ = spacer_ring_limits(st, spec.spacer_cap)
+            ring_clearance = inner if inner > 0 else None
         if ring_clearance is not None:
             r0 = stud_r + ring_clearance
             for (sx, sy) in studs:
                 sp_paths += ring_paths(sx, sy, r0, r0 + w, w, sz, t, "spacer")
             holes = [(sx, sy, r0 + w) for (sx, sy) in studs]
         else:
-            holes = [(sx, sy, stud_r + st["spacer_clearance"]) for (sx, sy) in studs]
+            hole_r = stud_r + st["spacer_clearance"] + st["spacer_stud_relief"]
+            holes = [(sx, sy, hole_r) for (sx, sy) in studs]
         along_y = spec.idx % 2 == 0
         cap_paths = []
         cap_z = sz + t
         for (rx0, ry0, rx1, ry1) in [b.outer for b in bricks] + [s.outer for s in scaffold]:
             x0, y0, x1, y1 = rx0 + w, ry0 + w, rx1 - w, ry1 - w
-            # Put a grid line under each tube or pin on the brick above.
-            aligned = sorted({x if along_y else y for x, y in socket_support
-                              if x0 <= x <= x1 and y0 <= y <= y1}) if spec.spacer_last else ()
-            sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t,
-                                      "spacer", bead_w=w, aligned=aligned)
+            sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t, "spacer", bead_w=w)
             sp_paths.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d), sz, w, t, "spacer"))
             if spec.spacer_cap:
                 cap_paths.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d),
@@ -882,17 +1025,16 @@ def _disc_lines(cx, cy, R, spacing, along_y, holes, z, t, kind, bead_w):
     return paths
 
 
-def _round_piece(p, spec, style, w, c, stud_r, z, t):
+def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
     paths = []
     n = p.nx
     cx, cy = p.x + PITCH * n / 2, p.y + PITCH * n / 2
     R = PITCH * n / 2 - EDGE - 0.1
     wall = (PITCH / 2 - stud_r - c) - EDGE
     along = spec.idx % 2 == 0
-    fill = style[1]
     hr = stud_r + c
     if spec.region == "cavity":
-        if spec.v < SOCKET_D:
+        if spec.v < socket_depth:
             if n == 1:
                 paths += ring_paths(cx, cy, hr, R, w, z, t, "hole")
             else:
@@ -900,14 +1042,10 @@ def _round_piece(p, spec, style, w, c, stud_r, z, t):
                 paths += _disc_lines(cx, cy, R - w * 0.5, w, along, holes, z, t, "socket", w)
             return paths
         if n == 1:
-            paths += ring_paths(cx, cy, 0 if fill > 0 else R - wall, R, w, z, t, "fill" if fill > 0 else "wall")
+            paths += ring_paths(cx, cy, 0, R, w, z, t, "fill")
         else:
             paths += ring_paths(cx, cy, R - wall, R, w, z, t, "wall")
-            r_tube = (PITCH * math.sqrt(2) - 2 * stud_r) / 2 - c
-            paths += ring_paths(cx, cy, stud_r, r_tube, w, z, t, "tube")
-            if fill > 0:
-                paths += _disc_lines(cx, cy, R - wall - w * 0.25, w / fill, along,
-                                     [(cx, cy, r_tube + w * 0.3)], z, t, "fill", w)
+            paths += _disc_lines(cx, cy, R - wall - w * 0.25, w, along, [], z, t, "fill", w)
     elif spec.region == "deck":
         paths += _disc_lines(cx, cy, R - w, w, spec.deck_n % 2 == 0, [], z, t, "deck", w)
         paths += ring_paths(cx, cy, R - w, R, w, z, t, "deck_edge")
@@ -951,13 +1089,22 @@ class LayerJob:
     def pour(self, em, E, feed):
         while E > 1e-7 and not self.done():
             pid, x0, y0, x1, y1, L, epm, z = self.segs[self.si]
+            kind = self.meta[pid][0]
+            if kind == "slope_face" and math.isfinite(E):
+                if E > 1e-4:
+                    raise Skip("the purge exceeded the space available before the slope face")
+                return E
             px, py = x0 + (x1 - x0) * self.frac, y0 + (y1 - y0) * self.frac
             soft = False
             if self.last_pid is not None and self.last_pid != pid:
                 (ka, ga), (kb, gb) = self.meta[self.last_pid], self.meta[pid]
                 soft = ga == gb and ka not in NO_LINK and kb not in NO_LINK
+            if kind == "slope_face" and (abs(px - em.x) > 1e-4 or abs(py - em.y) > 1e-4):
+                # Lift clear of the paths already printed before starting the face.
+                em.need_entry = True
             em.goto_start(px, py, z, soft)
-            path_feed = min(feed, em.cap_f) if self.meta[pid][0] == "spacer_cap" else feed
+            slow = kind in ("spacer_cap", "socket_bridge", "socket_entry", "socket_entry_fill")
+            path_feed = min(feed, em.bridge_f) if slow else feed
             self.last_pid = pid
             rem_len = L * (1 - self.frac)
             rem_e = rem_len * epm
@@ -989,9 +1136,9 @@ class Emitter:
         self.tower_top = 0.0
         self.rel_xyz = False
         self.travel_f = st.get("_travel_f") or st["travel_speed"] * 60
-        self.cap_f = st["first_layer_speed"] * 60
+        self.bridge_f = (st["bridge_speed"] or st["first_layer_speed"]) * 60
         self.xy_known = True
-        self.last_seg = None
+        self.wipe_path = []
         self.tool = 0
         self.retracted = False
         self.stream_ret = False
@@ -1006,7 +1153,7 @@ class Emitter:
         self.new_e = orig.e
         self.need_entry = True
         self.xy_known = True
-        self.last_seg = None
+        self.wipe_path.clear()
         self.rel_xyz = not orig.abs_xyz
         self.switched_abs = False
         self.tool = orig.tool
@@ -1038,7 +1185,7 @@ class Emitter:
         if same_xy and abs(z - self.z) < 1e-5 and not self.need_entry:
             return
         self.ensure_abs()
-        self.last_seg = None
+        self.wipe_path.clear()
         if self.need_entry:
             # Get above the stack before moving over to the first path.
             if (not same_xy and not self.retracted and not self.stream_ret and self._r("len", 0.8) > 0
@@ -1073,21 +1220,37 @@ class Emitter:
         self.xy_known = True
 
     def wipe(self, length, de, feed):
-        if self.last_seg is None:
+        if length <= 1e-6:
             self._e(de, feed)
             return
-        dx, dy = self.last_seg[0] - self.x, self.last_seg[1] - self.y
-        d = math.hypot(dx, dy)
-        if d < 0.05:
-            self._e(de, feed)
-            return
-        k = min(length, d) / d
-        self.ensure_abs()
-        self.x, self.y = self.x + dx * k, self.y + dy * k
-        if self.abs_e:
-            self.new_e += de
-            de = self.new_e
-        self.w(f"G1 X{self.x:.3f} Y{self.y:.3f} E{de:.5f} F{feed:.0f}")
+        distance_left, e_left = length, de
+        # Follow the printed path back so a corner doesn't cut the wipe short.
+        while distance_left > 1e-6 and len(self.wipe_path) >= 2:
+            px, py = self.wipe_path[-2]
+            dx, dy = px - self.x, py - self.y
+            segment = math.hypot(dx, dy)
+            if segment <= 1e-6:
+                self.wipe_path.pop()
+                continue
+            step = min(distance_left, segment)
+            ratio = step / segment
+            self.x += dx * ratio
+            self.y += dy * ratio
+            distance_left -= step
+            part_e = e_left if distance_left <= 1e-6 else max(e_left, round(de * step / length, 5))
+            e_left -= part_e
+            if step >= segment:
+                self.wipe_path.pop()
+            else:
+                self.wipe_path[-1] = (self.x, self.y)
+            self.ensure_abs()
+            if self.abs_e:
+                self.new_e += part_e
+            e = self.new_e if self.abs_e else part_e
+            self.w(f"G1 X{self.x:.3f} Y{self.y:.3f} E{e:.5f} F{feed:.0f}")
+        if e_left < -1e-6:
+            # Keep the slicer's filament withdrawal rate if we run out of path.
+            self._e(e_left, min(max(abs(de) * feed / length, 60.0), 9000.0))
 
     def extrude(self, x, y, de, feed):
         self.settle()
@@ -1098,7 +1261,16 @@ class Emitter:
         else:
             e = de
         self.w(f"G1 X{x:.3f} Y{y:.3f} E{e:.5f} F{feed:.0f}")
-        self.last_seg = (self.x, self.y)
+        if not self.wipe_path:
+            self.wipe_path.append((self.x, self.y))
+        if len(self.wipe_path) >= 2:
+            px, py = self.wipe_path[-2]
+            ax, ay = self.x - px, self.y - py
+            bx, by = x - self.x, y - self.y
+            # Purge can split a straight line into several moves.
+            if ax * bx + ay * by > 0 and abs(ax * by - ay * bx) <= 1e-7 * math.hypot(ax, ay) * math.hypot(bx, by):
+                self.wipe_path.pop()
+        self.wipe_path.append((x, y))
         self.x, self.y = x, y
         self.tower_top = max(self.tower_top, self.z)
 
@@ -1167,6 +1339,18 @@ def seg_hits_rect(r, x0, y0, x1, y1):
     return True
 
 
+def defer_slope_faces(paths):
+    for path in paths:
+        edge = path.front_edge
+        if edge is None:
+            yield path
+            continue
+        # Keep the three other sides in one path and finish the front in a single stroke.
+        sides = path.pts[edge + 1:-1] + path.pts[:edge + 1]
+        yield Path(sides, path.z, path.w, path.t, path.kind, path.grp)
+        yield Path(path.pts[edge:edge + 2], path.z, path.w, path.t, "slope_face", path.grp)
+
+
 def scaf_rects(lower, upper):
     low = {b.slot: b for b in lower}
     out = []
@@ -1182,23 +1366,124 @@ def scaf_rects(lower, upper):
     return out
 
 
+@dataclass(frozen=True)
+class SupportPatch:
+    outer: tuple[float, float, float, float]
+
+
+def rotate_level(cells, bounds):
+    x0, y0, x1, y1 = bounds
+    # Keep the level centred over the space it already uses.
+    boxes = [b.outer for b in cells]
+    cx = (min(r[0] for r in boxes) + max(r[2] for r in boxes)) / 2
+    cy = (min(r[1] for r in boxes) + max(r[3] for r in boxes)) / 2
+    turned = [replace(b, x=cx + cy - b.y - PITCH * b.ny, y=cy + b.x - cx, nx=b.ny, ny=b.nx)
+              for b in cells]
+    boxes = [b.outer for b in turned]
+    dx_min, dx_max = x0 - min(r[0] for r in boxes), x1 - max(r[2] for r in boxes)
+    dy_min, dy_max = y0 - min(r[1] for r in boxes), y1 - max(r[3] for r in boxes)
+    if dx_min > dx_max + 1e-6 or dy_min > dy_max + 1e-6:
+        return cells
+    dx = max(dx_min, min(0.0, dx_max))
+    dy = max(dy_min, min(0.0, dy_max))
+    return [replace(b, x=b.x + dx, y=b.y + dy) for b in turned]
+
+
+def subtract_rect(rect, cut):
+    x0, y0, x1, y1 = rect
+    left, bottom = max(x0, cut[0]), max(y0, cut[1])
+    right, top = min(x1, cut[2]), min(y1, cut[3])
+    if right <= left + 1e-6 or top <= bottom + 1e-6:
+        return [rect]
+    pieces = [(x0, y0, left, y1), (right, y0, x1, y1),
+              (left, y0, right, bottom), (left, top, right, y1)]
+    return [r for r in pieces if r[2] - r[0] > 1e-6 and r[3] - r[1] > 1e-6]
+
+
+def uncovered_support(lower, upper, min_span):
+    occupied = [b.outer for b in lower]
+    patches = []
+    for b in upper:
+        remaining = [b.outer]
+        for cut in occupied:
+            remaining = [fragment for rect in remaining for fragment in subtract_rect(rect, cut)]
+            if not remaining:
+                break
+        for r in remaining:
+            if min(r[2] - r[0], r[3] - r[1]) >= min_span:
+                patches.append(SupportPatch(r))
+                occupied.append(r)
+    return patches
+
+
+def scaffold_brick_candidates(support, sizes, min_span):
+    for nx, ny in sizes:
+        width, height = PITCH * nx - 2 * EDGE, PITCH * ny - 2 * EDGE
+        for patch in support:
+            x0, y0, x1, y1 = patch.outer
+            rest_x, rest_y = x1 - x0 - width, y1 - y0 - height
+            if all(rest >= min_span or abs(rest) <= 1e-6 for rest in (rest_x, rest_y)):
+                yield Brick(x0 - EDGE, y0 - EDGE, nx, ny)
+
+
+def change_layout(cells, scaffold, bounds, st, rotate, add_bricks):
+    # A small brick can replace part of a support column if it fits under the level above.
+    cells = [list(level) for level in cells]
+    seeded = []
+    if add_bricks and (2, 2) in parse_sizes(st["brick_sizes"]):
+        size = 2 * PITCH - 2 * EDGE
+        for i, (level, support) in enumerate(zip(cells, scaffold)):
+            if level:
+                continue
+            patch = next((b.outer for b in support
+                          if min(b.outer[2] - b.outer[0], b.outer[3] - b.outer[1]) >= size - 1e-6), None)
+            if patch:
+                cells[i] = [Brick(patch[0] - EDGE, patch[1] - EDGE, 2, 2)]
+                seeded.append(i + 1)
+    rotated = []
+    if rotate:
+        for j, i in enumerate(i for i, level in enumerate(cells) if level):
+            if j % 2 == 0:
+                continue
+            turned = rotate_level(cells[i], bounds)
+            before = {tuple(round(v, 5) for v in b.outer) for b in cells[i]}
+            after = {tuple(round(v, 5) for v in b.outer) for b in turned}
+            if before != after:
+                cells[i] = turned
+                rotated.append(i + 1)
+    if not (rotated or seeded):
+        return None
+    min_span = 0.6 + 0.65 * st["line_width"]
+    if rotated:
+        # Carry any support left uncovered by the new layout down through the stack.
+        support = [[] for _ in cells]
+        for i in range(len(cells) - 2, -1, -1):
+            support[i] = uncovered_support(cells[i], cells[i + 1] + support[i + 1], min_span)
+    else:
+        support = [list(level) for level in scaffold]
+        for level in seeded:
+            i = level - 1
+            support[i] = uncovered_support(cells[i], support[i], min_span)
+    return cells, support, rotated, seeded
+
+
 def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil_area, tight=1.0):
     # Treat the stock tower's purge, fill and brim as the filament budget.
     budget = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"])
     sample = {}
 
     def key_of(s):
-        return ("socket" if s.region == "cavity" and s.v < SOCKET_D else s.region, s.spacer, s.spacer_top,
-                s.first, s.spacer_last, s.spacer_ring_clearance, s.spacer_cap, round(s.stud_tip_inset, 5))
+        return ("socket" if s.region == "cavity" and s.v < st["socket_depth"] else s.region, s.spacer, s.spacer_top,
+                s.first, s.spacer_last, s.spacer_ring_clearance, s.spacer_cap, s.socket_roof, bool(s.socket_entry),
+                round(s.stud_tip_inset, 5))
 
     for li in sorted(specs):
         s = specs[li]
         sample.setdefault(key_of(s), s)
 
-    def measure(s, cells, key):
-        base = layer_paths(s, cells, st, ("tubes", 0.0), IFACE_D if s.spacer_top else SPACER_MIN)
-        full_style = ("holes", 1.0) if key[0] in ("socket", "cavity") else ("tubes", 0.0)
-        full = layer_paths(s, cells, st, full_style, 1.0)
+    def measure(s, cells):
+        base = layer_paths(s, cells, st, st["spacer_interface_density"] if s.spacer_top else st["spacer_density"])
+        full = layer_paths(s, cells, st)
         c_lo = LayerJob(base, fil_area).capacity() / max(s.t, 1e-6)
         c_hi = LayerJob(full, fil_area, st["max_hidden_flow"]).capacity() / max(s.t, 1e-6)
         return c_lo, max(c_hi, c_lo)
@@ -1209,14 +1494,14 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
     def piece_caps(nx, ny, key):
         k = (nx, ny, key)
         if k not in table:
-            table[k] = measure(sample[key], [Brick(0.0, 0.0, nx, ny)], key)
+            table[k] = measure(sample[key], [Brick(0.0, 0.0, nx, ny)])
         return table[k]
 
     def caps(cells):
         lo, hi = {}, {}
         for key, s in sample.items():
             if s.first:
-                lo[key], hi[key] = measure(s, cells, key)
+                lo[key], hi[key] = measure(s, cells)
             else:
                 lo[key] = sum(piece_caps(b.nx, b.ny, key)[0] for b in cells)
                 hi[key] = sum(piece_caps(b.nx, b.ny, key)[1] for b in cells)
@@ -1281,7 +1566,8 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
     def scaf_rate(cells):
         if not cells:
             return 0.0
-        return LayerJob(scaffold_paths(cells, 0.0, t_ref, SCAFFOLD_D, w, True), fil_area).capacity() / t_ref
+        return LayerJob(scaffold_paths(cells, 0.0, t_ref, st["scaffold_density"], w, True),
+                        fil_area).capacity() / t_ref
 
     def plan_cost(counts):
         est = finish = 0.0
@@ -1300,7 +1586,7 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
         if above == 0:
             return False
         cells = cells_of[above]
-        rate = LayerJob(scaffold_paths(cells, 0.0, t_ref, SCAFFOLD_D, w, True), fil_area,
+        rate = LayerJob(scaffold_paths(cells, 0.0, t_ref, st["scaffold_density"], w, True), fil_area,
                         st["max_hidden_flow"]).capacity() / t_ref
         return all(sum(b.e_in for b in by_layer.get(li, [])) <= rate * specs[li].t
                    for li in by_elem.get(e, []))
@@ -1344,14 +1630,6 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
     return elem_cells, scaf_cells
 
 
-def style_name(sty):
-    sock, fill = sty
-    parts = ["hollow" if fill == 0 else ("solid" if fill >= 1 else f"{fill*100:.0f}% filled")]
-    if sock == "holes":
-        parts.append("socket plate")
-    return ", ".join(parts)
-
-
 def elem_label(e):
     if e.get("pieces", 1) == 0:
         return "scaffold"
@@ -1363,33 +1641,28 @@ def elem_label(e):
     return e["kind"]
 
 
-def _describe(bricks, elements, styles_used):
+def _describe(bricks, elements):
     kinds = {}
     for b in bricks:
         key = f"{min(b.nx, b.ny)}x{max(b.nx, b.ny)}"
         kinds[key] = kinds.get(key, 0) + 1
-    elem_desc = ", ".join(f"{elem_label(e)} ({style_name(styles_used[n])}{'' if e['complete'] else ', unfinished'})"
-                          for n, e in enumerate(elements))
+    stack = []
+    for e in elements:
+        if e["pieces"] == 0:
+            stack.append("scaffold only")
+        else:
+            state = "" if e["complete"] else ", unfinished"
+            stack.append(f"{elem_label(e)} (solid, socket plate{state})")
+    elem_desc = ", ".join(stack)
     brick_desc = ", ".join(f"{n} x {k}" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
     return brick_desc, elem_desc
 
 
-def piece_counts(elements):
-    counts = {}
-    for e in elements:
-        if e.get("pieces", 0) == 0:
-            continue
-        lab = elem_label(e)
-        counts[lab] = counts.get(lab, 0) + e.get("pieces", 0)
-    total = sum(counts.values())
-    parts = ", ".join(f"{n} {lab}{'s' if n != 1 else ''}" for lab, n in counts.items())
-    return total, parts
-
-
-def preview_piece_levels(elements, elem_cells):
+def describe_piece_levels(elements, elem_cells):
     levels = []
+    totals = Counter()
     for level, (element, cells) in enumerate(zip(elements, elem_cells), 1):
-        counts = {}
+        counts = Counter()
         for piece in theme_pieces(cells, element["theme"]):
             kind = element["kind"]
             if piece.shape == "slope":
@@ -1397,12 +1670,14 @@ def preview_piece_levels(elements, elem_cells):
             elif piece.shape == "round":
                 kind = "round " + kind
             width, length = sorted((piece.nx, piece.ny))
-            label = f"{width}×{length} {kind}"
-            counts[label] = counts.get(label, 0) + 1
+            counts[f"{width}×{length} {kind}"] += 1
+        totals.update(counts)
         if counts:
             unfinished = " (unfinished)" if not element["complete"] else ""
             levels.append((level, [f"{count} × {label}{unfinished}" for label, count in counts.items()]))
-    return levels
+        else:
+            levels.append((level, ["Scaffold only"]))
+    return levels, totals
 
 
 def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=None):
@@ -1433,6 +1708,8 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         return default
 
     per_tool = str(conf("single_extruder_multi_material", "1")).strip() == "0"
+    extend_top = st["finish_top_block"]
+    use_stock_finish = not st.get("_stop_at_last_purge", False)
 
     def flist(key, default):
         try:
@@ -1452,6 +1729,12 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         slicer_brim = float(str(conf("prime_tower_brim_width", "0")).split(",")[0])
     except ValueError:
         slicer_brim = 0.0
+    try:
+        compensation = float(conf("elefant_foot_compensation", "0"))
+        compensation_layers = int(conf("elefant_foot_compensation_layers", "1"))
+        st["_socket_mouth_relief"] = max(0.0, compensation) if compensation_layers > 0 else 0.0
+    except ValueError:
+        st["_socket_mouth_relief"] = 0.0
     if st["brim_loops"] > 0:
         st["_brim_n"] = max(st["brim_loops"], int(round(max(slicer_brim, 0.0) / st["line_width"])))
     else:
@@ -1459,6 +1742,11 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
 
     orig = Tracker(per_tool)
     feature = ""
+    feature_tag = ""
+    in_wipe = False
+    finish_fw_retracted = False
+    wipe_steps = []
+    finish_entries = {}
     tag_tower = False
     tag_brim = False
     in_custom = False
@@ -1467,7 +1755,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     blocks: list[Block] = []
     cur_block: Block | None = None
     tools_used = set()
-    style_bbl = False
+    last_tool_change = {}
     tower_pts = []
     brim_lines = set()
     block_moves = {}
@@ -1481,7 +1769,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if s.startswith(";"):
             if LAYER_TAG_RE.match(s):
                 layer += 1
-                layers.append([None, None, idx, None])
+                layers.append([None, None])
                 feature = ""
             elif layer >= 0 and (m := Z_TAG_RE.match(s)) and layers[layer][0] is None:
                 layers[layer][0] = float(m.group(1))
@@ -1489,8 +1777,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 layers[layer][1] = float(m.group(1))
             elif (m := FEATURE_RE.match(s)):
                 feature = m.group(2).strip().lower()
-                if m.group(1).upper() == "FEATURE":
-                    style_bbl = True
+                feature_tag = s
             elif WT_START_RE.match(s):
                 tag_tower = True
             elif WT_BRIM_START_RE.match(s):
@@ -1501,15 +1788,40 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 in_cp = True
             elif CP_END_RE.match(s):
                 in_cp = False
+            elif extend_top and s.lstrip("; ") in ("WIPE_START", "WIPE_END"):
+                in_wipe = s.endswith("START")
         if CUSTOM_START_RE.match(s):
             in_custom = True
         cmd = parse_cmd(s)
         if cmd and cmd.letter == "T":
             tools_used.add(cmd.num)
+            if layer >= 0:
+                last_tool_change[layer] = idx
         tower_region = tag_tower or tag_brim or feature in TOWER_FEATURES
         if WT_END_RE.match(s):
             tower_region = True
         mv = orig.feed(cmd)
+        if extend_top:
+            # Borrow the slicer's completed withdrawal before an ordinary model travel.
+            if in_custom or (cmd and cmd.letter == "T"):
+                finish_fw_retracted = False
+                wipe_steps.clear()
+            elif cmd and cmd.letter == "G" and cmd.num in (10, 11):
+                finish_fw_retracted = cmd.num == 10 and not cmd.words
+                wipe_steps.clear()
+            elif mv and mv["de"] > 1e-9:
+                wipe_steps.clear()
+            elif mv and (mv["de"] < -1e-9 or (in_wipe and mv["has_xy"] and mv["len"] > 1e-6)):
+                wipe_steps.append((mv["len"], mv["de"], mv["f"]))
+            elif (mv and layer >= 0 and layer not in finish_entries and not tower_region and not in_wipe
+                  and orig.abs_xyz and cmd.num in (0, 1) and {"X", "Y"} <= cmd.words.keys()
+                  and not mv["has_e"] and mv["ez"] >= mv["sz"] - 1e-6 and mv["len"] > 1e-6):
+                if orig.fw_retracted:
+                    safe_retract = finish_fw_retracted and abs(orig.retract) < 1e-6
+                else:
+                    safe_retract = orig.retract < -1e-6 and abs(sum(e for _, e, _ in wipe_steps) - orig.retract) < 1e-6
+                if safe_retract:
+                    finish_entries[layer] = (idx, mv, feature_tag, tuple(wipe_steps))
         if in_custom:
             pass
         elif not s or (s.startswith(";") and not LAYER_TAG_RE.match(s)):
@@ -1521,8 +1833,6 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 kinds[idx] = 2
         elif cmd is not None and cmd.letter == "M" and cmd.num == 73:
             kinds[idx] = 1
-        if mv and layer >= 0 and mv["has_xy"] and layers[layer][3] is None and not tower_region and not in_custom:
-            layers[layer][3] = idx
         if layer >= 0 and tower_region:
             if cur_block is None or cur_block.layer != layer:
                 cur_block = Block(idx, idx + 1, layer)
@@ -1583,6 +1893,13 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     except ValueError:
         fil_d = [1.75]
     fil_area = math.pi * (fil_d[0] / 2) ** 2
+    try:
+        density = float(re.split(r"[;,]", conf("filament_density", "1.24") or "1.24")[0])
+    except ValueError:
+        density = 1.24
+    if not math.isfinite(density) or density <= 0:
+        density = 1.24
+    to_g = fil_area * density / 1000.0
 
     # Measure the tower from its extrusion moves so the bricks use the same area.
     if not tower_pts:
@@ -1666,18 +1983,38 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             b.pre = True
         prev_end = b.end
 
-    last_tower = max(b.layer for b in blocks if b.e_in > 0) if any(b.e_in > 0 for b in blocks) else 0
-    n_layers = len(zs)
-    max_layer = n_layers - 1 if st["finish_last_brick"] else last_tower
+    last_tower = max((b.layer for b in blocks if b.e_in > 0), default=0)
+    stock_layers = {b.layer for b in blocks if b.last_print >= 0}
+    for li in range(last_tower + 1):
+        if li not in stock_layers:
+            raise Skip(f"the prime tower skips layer {li + 1}; extra trips would be needed to build the brick stack")
+    by_layer = {}
+    for b in blocks:
+        by_layer.setdefault(b.layer, []).append(b)
+    finish_entries = {
+        li: (idx, feature_tag, steps)
+        for li, (idx, mv, feature_tag, steps) in finish_entries.items()
+        if li > last_tower and li not in stock_layers
+        and not seg_hits_rect(claim, mv["sx"], mv["sy"], mv["ex"], mv["ey"])
+        and not any(b.start <= idx < b.end for b in by_layer.get(li, ()))
+    }
+    max_layer = last_tower
+    if use_stock_finish:
+        while max_layer + 1 in stock_layers or max_layer + 1 in finish_entries:
+            max_layer += 1
     min_t = min(t for (_, t) in zs[: last_tower + 1]) if zs else 0.2
     # Scale down the breakaway gap on finer layers.
     gap = max(0.0, min(st["breakaway_gap"], 1.5 * min_t))
 
-    by_layer = {}
-    for b in blocks:
-        by_layer.setdefault(b.layer, []).append(b)
+    late_tool_changes = set()
+    for li, change_at in last_tool_change.items():
+        group = by_layer.get(li)
+        if group and change_at >= max(group[-1].last_extrusion, group[-1].start):
+            late_tool_changes.add(li)
     budget_e = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"])
-    mode = str(st["brick_style"]).strip().lower()
+    socket_depth = st["socket_depth"]
+    spacer_density = st["spacer_density"]
+    interface_density = st["spacer_interface_density"]
     purge_by_layer = {li: sum(b.e_in for b in group) for li, group in by_layer.items()}
 
     def need_of(li):
@@ -1689,182 +2026,234 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     capacities = {}
 
     def height_layer_cost(spec):
-        socket_layer = spec.region == "cavity" and spec.v < SOCKET_D
+        socket_layer = spec.region == "cavity" and spec.v < socket_depth
         key = (spec.region, socket_layer, round(spec.t, 6), spec.idx % 2, spec.deck_n % 2,
                spec.first, spec.spacer, spec.spacer_top, spec.spacer_last, spec.spacer_ring_clearance,
-               spec.spacer_cap, round(spec.stud_tip_inset, 5),
-               gap >= spec.t - 1e-6)
+               spec.spacer_cap, spec.socket_roof, bool(spec.socket_entry), round(spec.stud_tip_inset, 5),
+               spec.spacer_z - spec.z >= spec.t - 1e-6)
         if key not in capacities:
-            hollow = ("holes", 1.0) if mode == "solid" else ("tubes", 0.0)
-            full = hollow if mode in ("authentic", "solid") else ("holes", 1.0)
-            min_paths = layer_paths(spec, bricks, st, hollow, IFACE_D if spec.spacer_top else SPACER_MIN)
-            max_paths = layer_paths(spec, bricks, st, full, 1.0)
+            min_paths = layer_paths(spec, bricks, st, interface_density if spec.spacer_top else spacer_density)
+            max_paths = layer_paths(spec, bricks, st)
             capacities[key] = cap_of(min_paths), cap_of(max_paths, st["max_hidden_flow"])
         low, high = capacities[key]
         need = need_of(spec.idx)
         return max(0.0, need - high), max(need, low)
 
-    def solve_density(spec, pieces, socket, which, lo, scaf, socket_support=()):
+    def fit_spacer(spec, pieces, lo, scaf):
         # Use the lightest grid that can take this layer's purge.
         need = need_of(spec.idx)
-        build = {"fill": lambda d: layer_paths(spec, pieces, st, (socket, d), 1.0, scaf),
-                 "spacer": lambda d: layer_paths(spec, pieces, st, (socket, 0.0), d, scaf, socket_support),
-                 "socket": lambda d: layer_paths(spec, pieces, st, (socket, 0.0, d), 1.0, scaf)}[which]
-        p_lo = build(lo)
+        p_lo = layer_paths(spec, pieces, st, lo, scaf)
         c_lo = cap_of(p_lo)
         if need <= c_lo + 1e-9:
-            return p_lo, lo
-        p_hi = build(1.0)
+            return p_lo
+        p_hi = layer_paths(spec, pieces, st, 1.0, scaf)
         c_hi = cap_of(p_hi)
         if c_hi <= c_lo + 1e-9:
-            return p_hi, 1.0
+            return p_hi
         d = lo + (1.0 - lo) * (need - c_lo) / (c_hi - c_lo)
         if d >= 0.97:
-            return p_hi, 1.0
+            return p_hi
         d = min(1.0, max(lo, d * 1.03))
-        return build(d), d
+        return layer_paths(spec, pieces, st, d, scaf)
 
-    def build_plan(schedule):
+    def plan_element(specs, e_layers, pieces, scaffold):
+        out = {}
+        k_worst = (1.0, e_layers[0])
+        for li in e_layers:
+            spec = specs[li]
+            base_spacer = interface_density if spec.spacer_top else spacer_density
+            if spec.spacer:
+                paths = fit_spacer(spec, pieces, base_spacer, scaffold)
+            else:
+                paths = layer_paths(spec, pieces, st, base_spacer, scaffold)
+            need = need_of(li)
+            cap = cap_of(paths)
+            face_e = sum(math.dist(*p.pts[p.front_edge:p.front_edge + 2]) * bead_area(p.w, p.t) / fil_area
+                         for p in paths if p.front_edge is not None)
+            ci = cap_of([p for p in paths if p.kind in INTERNAL_KINDS]) if need > cap - face_e + 1e-9 else 0.0
+            # Keep the face for one pass if the rest of the layer can take the purge.
+            if face_e and li not in late_tool_changes and need <= cap - face_e + ci * (st["max_hidden_flow"] - 1.0):
+                cap -= face_e
+                paths = list(defer_slope_faces(paths))
+            k = 1.0
+            if need > cap + 1e-9:
+                k = 1.0 + (need - cap) / ci if ci > 0 else float("inf")
+            out[li] = (paths, k)
+            if k > k_worst[0]:
+                k_worst = (k, li)
+        return out, k_worst
+
+    def material_cost(specs, jobs):
+        used = {li: cap_of(paths, k) for li, (paths, k) in jobs.items()}
+        extra = sum(c for li, c in used.items() if li > last_tower)
+        # Leave room for the socket foundations and bridges.
+        for li, (paths, _) in jobs.items():
+            spec = specs[li]
+            if li > last_tower or not (spec.socket_roof or spec.socket_entry):
+                continue
+            kinds = {"socket_bridge"} if spec.socket_roof else {"socket_entry", "socket_entry_fill", "socket", "hole"}
+            support_e = cap_of([p for p in paths if p.kind in kinds])
+            extra += min(support_e, max(0.0, used[li] - need_of(li)))
+        return sum(used.values()), extra
+
+    def build_plan(schedule, layout=None):
         specs, elements, _ = schedule
         n_el = len(elements)
-        elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil_area)
-
-        def plan_element(e_idx, pieces, socket_support):
-            e_layers = sorted(li for li, s in specs.items() if s.elem == e_idx)
-            scaf = scaf_cells[e_idx]
-            socket = "holes" if mode == "solid" else "tubes"
-            sock_layers = [li for li in e_layers if specs[li].region == "cavity" and specs[li].v < SOCKET_D]
-            if socket == "tubes" and mode != "authentic":
-                for li in sock_layers:
-                    if need_of(li) > cap_of(layer_paths(specs[li], pieces, st, ("tubes", 0.0), 1.0, scaf)) + 1e-9:
-                        socket = "holes"
-                        break
-            res = {}
-            dens = {}
-            for li in e_layers:
-                spec = specs[li]
-                if spec.region == "cavity" and spec.v >= SOCKET_D and mode != "authentic":
-                    if mode == "solid":
-                        paths, d = layer_paths(spec, pieces, st, (socket, 1.0), 1.0, scaf), 1.0
-                    else:
-                        paths, d = solve_density(spec, pieces, socket, "fill", 0.0, scaf)
-                    dens[li] = d
-                elif spec.region == "cavity" and spec.v < SOCKET_D and socket == "holes" and mode != "solid":
-                    paths, _ = solve_density(spec, pieces, socket, "socket", SOCK_MIN, scaf)
-                elif spec.spacer:
-                    paths, _ = solve_density(spec, pieces, socket, "spacer",
-                                             IFACE_D if spec.spacer_top else SPACER_MIN, scaf, socket_support)
-                else:
-                    paths = layer_paths(spec, pieces, st, (socket, 0.0), IFACE_D if spec.spacer_top else SPACER_MIN, scaf)
-                res[li] = paths
-            if any(d > 0 for d in dens.values()):
-                # Give every filled layer a light grid underneath to build on.
-                for li, d in dens.items():
-                    if d < FILL_MIN:
-                        res[li] = layer_paths(specs[li], pieces, st, (socket, FILL_MIN), 1.0, scaf)
-                        dens[li] = FILL_MIN
-            out = {}
-            k_worst = (1.0, e_layers[0])
-            for li in e_layers:
-                paths = res[li]
-                need = need_of(li)
-                cap = cap_of(paths)
-                k = 1.0
-                if need > cap + 1e-9:
-                    ci = cap_of([p for p in paths if p.kind in INTERNAL_KINDS])
-                    k = 1.0 + (need - cap) / ci if ci > 0 else float("inf")
-                out[li] = (paths, k)
-                if k > k_worst[0]:
-                    k_worst = (k, li)
-            avg_d = sum(dens.values()) / len(dens) if dens else 0.0
-            return out, (socket, avg_d), k_worst
+        if layout is None:
+            elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil_area)
+        else:
+            elem_cells, scaf_cells = layout
 
         top_e = n_el - 1
         top_spacer = any(s.spacer for s in specs.values() if s.elem == top_e)
         allow_top_slope = n_el > 1 and elements[-1]["kind"] == "brick" and st["allow_slopes"] and not top_spacer
         first_round = max(1, n_el - max(1, n_el // 3)) if st["allow_round"] else n_el
 
-        def choose_shape(e_idx, rounds_above, socket_support):
+        def choose_shape(e_idx, rounds_above):
             cells = elem_cells[e_idx]
+            e_layers = sorted(li for li, s in specs.items() if s.elem == e_idx)
+            scaf = scaf_cells[e_idx]
             if e_idx == top_e and allow_top_slope and any(b.nx == 2 or b.ny == 2 for b in cells):
                 pieces = theme_pieces(cells, "slope")
-                plan = plan_element(e_idx, pieces, socket_support)
-                if plan[2][0] <= st["max_hidden_flow"]:
+                plan = plan_element(specs, e_layers, pieces, scaf)
+                if plan[1][0] <= st["max_hidden_flow"]:
                     return "slope", pieces, plan, set()
             if cells and e_idx >= first_round and (e_idx == top_e or rounds_above):
                 pieces = theme_pieces(cells, "round")
                 footprints = {(b.x, b.y, b.nx, b.ny) for b in pieces}
                 # Keep round pieces above matching footprints so they have support.
                 if rounds_above <= footprints:
-                    plan = plan_element(e_idx, pieces, socket_support)
-                    if plan[2][0] <= st["max_hidden_flow"]:
+                    plan = plan_element(specs, e_layers, pieces, scaf)
+                    if plan[1][0] <= st["max_hidden_flow"]:
                         return "round", pieces, plan, footprints
             pieces = theme_pieces(cells, "rect")
-            return "rect", pieces, plan_element(e_idx, pieces, socket_support), set()
+            return "rect", pieces, plan_element(specs, e_layers, pieces, scaf), set()
 
         tight = 1.0
-        for attempt in range(3):
+        for attempt in range(3 if layout is None else 1):
             if attempt:
                 elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st,
                                                             fil_area, tight)
             chosen = []
             rounds_above = set()
-            socket_support = set()
-            # Plan from the top down so each brick tells the spacer below where to support it.
+            # Plan from the top down so round pieces can sit above matching footprints.
             for e_idx in reversed(range(n_el)):
-                theme, pieces, planned, rounds_above = choose_shape(e_idx, rounds_above, socket_support)
+                theme, pieces, planned, rounds_above = choose_shape(e_idx, rounds_above)
                 chosen.append((theme, len(pieces), planned))
-                first_paths, _ = planned[0][elements[e_idx]["start"]]
-                socket_support = set()
-                for path in first_paths:
-                    if path.kind in ("tube", "pin"):
-                        points = path.pts[:-1] if len(path.pts) > 2 else path.pts
-                        socket_support.add(tuple(round(sum(axis) / len(points), 4) for axis in zip(*points)))
             jobs = {}
             worst = (1.0, -1)
-            styles_used = []
-            for e_idx, (theme, piece_count, (out, sty, k_e)) in enumerate(reversed(chosen)):
+            for e_idx, (theme, piece_count, (out, k_e)) in enumerate(reversed(chosen)):
                 jobs.update(out)
-                styles_used.append(sty)
                 elements[e_idx]["theme"] = theme
                 elements[e_idx]["pieces"] = piece_count
                 if k_e[0] > worst[0]:
                     worst = k_e
             # Check the actual filament use and try a tighter layout if needed.
-            used = {li: LayerJob(p, fil_area, k).capacity() for li, (p, k) in jobs.items()}
-            total = sum(used.values())
-            allowed = budget_e + sum(c for li, c in used.items() if li > last_tower)
+            total, extra = material_cost(specs, jobs)
+            allowed = budget_e + extra
             if total <= allowed * 1.01:
                 break
             tight *= allowed / total
-        return jobs, elem_cells, styles_used, worst, total
+        return jobs, elem_cells, worst, total, allowed, scaf_cells
 
-    legacy = plan_layers(zs, last_tower, max_layer, st, gap)
+    planning_limit = len(zs) - 1 if use_stock_finish else max_layer
+    legacy = plan_layers(zs, last_tower, max_layer, st, gap, planning_limit=planning_limit)
     if not legacy[0]:
         raise Skip("nothing to plan")
     selected = legacy
     alternate = None
     if st["allow_medium_bricks"]:
-        alternate = plan_layers(zs, last_tower, max_layer, st, gap, height_layer_cost)
+        alternate = plan_layers(zs, last_tower, max_layer, st, gap, height_layer_cost, planning_limit)
     compare = alternate is not None and alternate[0] and alternate[1] != legacy[1]
     result = build_plan(legacy)
     if compare:
         trial = build_plan(alternate)
 
         def rank(schedule, plan):
-            _, _, _, (peak, _), total = plan
-            return (max(0.0, peak - st["max_hidden_flow"]),
-                    not schedule[1][-1]["complete"], total, peak)
+            _, _, (peak, _), total, _, _ = plan
+            unfinished = not schedule[1][-1]["complete"]
+            excess = max(0.0, total - budget_e)
+            preference = (unfinished, excess) if extend_top else (excess, unfinished)
+            return max(0.0, peak - st["max_hidden_flow"]), *preference, total, peak
 
         if rank(alternate, trial) < rank(legacy, result):
             selected, result = alternate, trial
+    if st["solid_spacer_cap"]:
+        rotate_levels = st["alternate_levels"] and any(spec.spacer_cap for spec in selected[0].values())
+        layouts = [(True, False), (True, True), (False, True)] if rotate_levels else [(False, True)]
+        for rotate, add_bricks in layouts:
+            layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
+            if layout is None:
+                continue
+            cells, supports, rotated, seeded = layout
+            if rotate and not rotated:
+                continue
+            trial_schedule = (selected[0], [dict(e) for e in selected[1]], list(selected[2]))
+            trial = build_plan(trial_schedule, (cells, supports))
+            fits_budget = trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
+            # Allow the extra support needed to turn a level. Keep adding 2x2s within budget.
+            rotation_only = rotated and not seeded
+            if trial[2][0] > st["max_hidden_flow"] or not (rotation_only or fits_budget):
+                continue
+            selected, result = trial_schedule, trial
+            occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
+            guard = (min(guard[0], min(r[0] for r in occupied) - brim - 1.0),
+                     min(guard[1], min(r[1] for r in occupied) - brim - 1.0),
+                     max(guard[2], max(r[2] for r in occupied) + brim + 1.0),
+                     max(guard[3], max(r[3] for r in occupied) + brim + 1.0))
+            if rotated:
+                selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
+            if seeded:
+                selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
+            break
     specs, elements, notes = selected
-    jobs, elem_cells, styles_used, worst, _ = result
+    jobs, elem_cells, worst, total, allowed, scaf_cells = result
+    decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
+    if st["solid_spacer_cap"] and worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
+        e_layers = [[] for _ in elements]
+        for li in sorted(specs):
+            e_layers[specs[li].elem].append(li)
+        capped = {specs[li].elem for li, (paths, _) in jobs.items() if any(p.kind == "spacer_cap" for p in paths)}
+        levels = [i for i, cells in enumerate(elem_cells)
+                  if not cells and elements[i]["complete"] and i in decked
+                  and i in capped and (i == 0 or i - 1 in capped)]
+        sizes = sorted({size for a, b in parse_sizes(st["brick_sizes"]) for size in ((a, b), (b, a))},
+                       key=lambda size: (size[0] * size[1], size))
+        min_span = 0.6 + 0.65 * st["line_width"]
+        extra_limit = st["scaffold_brick_extra_g"] / to_g
+        original_total = total
+        replaced = []
+        # Start with the shorter tiers so the allowance can recover more bricks.
+        for i in sorted(levels, key=lambda i: (len(e_layers[i]), i)):
+            support = scaf_cells[i]
+            old_cost, old_extra = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
+            for brick in scaffold_brick_candidates(support, sizes, min_span):
+                remaining = uncovered_support([brick], support, min_span)
+                trial_jobs, (peak, _) = plan_element(specs, e_layers[i], [brick], remaining)
+                if peak > st["max_hidden_flow"]:
+                    continue
+                new_cost, new_extra = material_cost(specs, trial_jobs)
+                trial_total = total + new_cost - old_cost
+                trial_allowed = allowed + new_extra - old_extra
+                if trial_total > max(original_total, trial_allowed * 1.01) + extra_limit + 1e-6:
+                    continue
+                # The footprint already has support underneath, so only redo this level.
+                jobs.update(trial_jobs)
+                elem_cells[i], scaf_cells[i] = [brick], remaining
+                elements[i].update(theme="rect", pieces=1)
+                total, allowed = trial_total, trial_allowed
+                replaced.append(i + 1)
+                break
+        if replaced:
+            worst = max(((k, li) for li, (_, k) in jobs.items()), key=lambda item: item[0])
+            notes.append("used scaffold space for bricks on levels " + ", ".join(map(str, sorted(replaced))))
+    if any(spec.region == "studs" and spec.elem not in decked and elem_cells[spec.elem] for spec in specs.values()):
+        raise Skip("the socket depth and deck thickness leave no printable deck at this layer height")
 
     def purge_layer_report(li, capacity):
         spec = specs[li]
         phase = {"cavity": "brick body", "deck": "top deck", "studs": "studs"}[spec.region]
-        if spec.region == "cavity" and spec.v < SOCKET_D:
+        if spec.region == "cavity" and spec.v < socket_depth:
             phase = "stud socket"
         if spec.spacer:
             phase += " and spacer"
@@ -1878,7 +2267,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             ks = [(li, jobs[li][1]) for li in ls]
             kmax = max(ks, key=lambda q: q[1])
             print(f"elem {e_idx} {el['kind']}/{el.get('theme')} layers {ls[0]}-{ls[-1]} "
-                  f"Z {zs[ls[0]][0]:.2f}-{zs[ls[-1]][0]:.2f} style {styles_used[e_idx]} worst k {kmax[1]:.2f} "
+                  f"Z {zs[ls[0]][0]:.2f}-{zs[ls[-1]][0]:.2f} worst k {kmax[1]:.2f} "
                   f"at Z {zs[kmax[0]][0]:.2f} ({specs[kmax[0]].region}, v={specs[kmax[0]].v:.2f}, "
                   f"need {sum(b.e_in for b in by_layer.get(kmax[0], [])):.1f} mm)", file=sys.stderr)
     if worst[0] > st["max_hidden_flow"]:
@@ -1893,27 +2282,18 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     if unmapped:
         raise Skip(f"tower layers {unmapped[:5]} fall outside the brick plan")
 
-    # Finish the top brick on model layers that no longer have a purge tower.
-    inject_at = {}
-    for li in specs:
-        if li not in by_layer:
-            fl = layers[li][3]
-            if fl is None:
-                raise Skip(f"no place to print brick layer {li}")
-            inject_at[fl] = li
     last_block_of_layer = {}
     for b in blocks:
-        if b.layer in specs:
+        if b.layer in specs and b.last_print >= 0:
             last_block_of_layer[b.layer] = b
+    finish_at = {idx: (li, tag, steps) for li, (idx, tag, steps) in finish_entries.items()
+                 if li in jobs and jobs[li][0]}
 
     # Swap the tower moves for brick paths and keep the slicer's tool changes.
     out: list[str] = []
     em = Emitter(out, st)
     orig = Tracker(per_tool)
-    tower_tag = "; FEATURE: Prime tower" if style_bbl else ";TYPE:Prime tower"
-    cur_feature_line = None
     block_at = {b.start: b for b in blocks}
-    injected_layers = 0
     brick_f = st["brick_speed"] * 60
     first_f = st["first_layer_speed"] * 60
     max_purge_f = st["max_purge_speed"] * 60
@@ -1921,7 +2301,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
 
     def get_job(li):
         sp_ = specs[li]
-        em.min_hop = (max(0.0, gap - sp_.t) + 0.15) if sp_.spacer else 0.0
+        em.min_hop = (max(0.0, sp_.spacer_z - sp_.z - sp_.t) + 0.15) if sp_.spacer else 0.0
         if li not in live_jobs:
             paths, k = jobs[li]
             live_jobs[li] = LayerJob(order_paths(paths), fil_area, k)
@@ -1955,9 +2335,9 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 return None
         return None
 
-    def end_block(next_idx, slope_len=0.0, slope_f=0.0):
+    def end_block(next_idx, slope_len=0.0, slope_f=0.0, min_z=0.0):
         em.restore_rel()
-        safe = max(em.z, em.tower_top + st["z_lift"])
+        safe = max(min_z, em.z, em.tower_top + st["z_lift"])
         dest = next_abs_travel(next_idx)
         if dest is not None:
             em.settle()
@@ -2018,7 +2398,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if drop:
             out[start:] = [ln for k, ln in enumerate(seg) if k not in drop]
 
-    def complete(li, retract_level, fw_retracted):
+    def complete(li, retract_level, fw_retracted, wipe_steps=()):
         job = get_job(li)
         if job.done():
             return
@@ -2028,27 +2408,30 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if fw_retracted:
             em.w("G11")
         elif retract_level < -1e-6:
-            em.e_only(-retract_level, 2400)
+            prime_f = (em._r("despeed", 0) or em._r("speed", 30)) * 60 if wipe_steps else 2400
+            em.e_only(-retract_level, prime_f)
         job.finish(em, first_f if (li == 0 or specs[li].elem_first) else brick_f)
         if fw_retracted:
             em.w("G10")
-        elif retract_level < -1e-6:
+        if wipe_steps:
+            for length, de, feed in wipe_steps:
+                em.wipe(length, de, feed)
+        elif not fw_retracted and retract_level < -1e-6:
             em.e_only(retract_level, 2400)
         em.stream_ret = fw_retracted or retract_level < -1e-6
 
     i = 0
     N = len(lines)
     while i < N:
-        if i in inject_at:
-            li = inject_at[i]
+        if i in finish_at:
+            li, feature_tag, steps = finish_at[i]
             em.begin(orig)
             em.w(f"{MARK} BEGIN injected layer={li}")
-            em.w(tower_tag)
-            complete(li, orig.retract, orig.fw_retracted)
-            if cur_feature_line:
-                em.w(cur_feature_line.rstrip("\n"))
-            end_block(i)
-            injected_layers += 1
+            em.w("; FEATURE: Prime tower" if feature_tag.upper().startswith("; FEATURE") else ";TYPE:Prime tower")
+            complete(li, orig.retract, orig.fw_retracted, steps)
+            if feature_tag:
+                em.w(feature_tag)
+            end_block(i, min_z=orig.z)
         if i in block_at:
             b = block_at[i]
             job = get_job(b.layer) if b.layer in specs else None
@@ -2065,8 +2448,6 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 ln = lines[j]
                 s = ln.strip()
                 cmd = parse_cmd(s)
-                if FEATURE_RE.match(s):
-                    cur_feature_line = ln
                 e_before = orig.e
                 was_ret = stream_retracted()
                 mv = orig.feed(cmd)
@@ -2080,8 +2461,14 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                     em.stream_ret = was_ret
                     if action == "keep" and not mv["custom"] and job is not None and not job.done():
                         if approach and mv["de"] == 0 and (mv["has_xy"] or (mv["has_z"] and mv["ez"] < mv["sz"])):
-                            em.need_entry = True
-                            continue
+                            # Keep the slicer's approach while it is clear of the tower.
+                            follows_stock = (mv["has_xy"] and em.xy_known
+                                             and abs(em.x - mv["sx"]) < 1e-4 and abs(em.y - mv["sy"]) < 1e-4
+                                             and abs(em.z - mv["sz"]) < 1e-5
+                                             and not seg_hits_rect(claim, mv["sx"], mv["sy"], mv["ex"], mv["ey"]))
+                            if not follows_stock:
+                                em.need_entry = True
+                                continue
                         if not mv["has_xy"] and not mv["has_z"] and mv["de"] > 0:
                             at_brick(job)
                             approach = False
@@ -2121,6 +2508,8 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                     elif action == "filler":
                         if mv["refill"] > 1e-9:
                             em.e_only(mv["refill"], 1800)
+                        if is_last and j == b.last_print and b.last_extrusion < 0 and job is not None:
+                            complete(b.layer, orig.retract, orig.fw_retracted)
                     elif action == "pour":
                         # Use the slicer's purge rate to work out the speed along the brick paths.
                         t_min = mv["len"] / max(mv["f"], 1.0)
@@ -2177,21 +2566,13 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             i = b.end
             continue
         ln = lines[i]
-        s = ln.strip()
-        if FEATURE_RE.match(s):
-            cur_feature_line = ln
-        orig.feed(parse_cmd(s))
+        orig.feed(parse_cmd(ln.strip()))
         out.append(ln)
         i += 1
 
     final = guard_pass(out, guard, st)
 
-    brick_desc, elem_desc = _describe(max(elem_cells, key=len), elements, styles_used)
-    try:
-        dens_g = float(re.split(r"[;,]", conf("filament_density", "1.24") or "1.24")[0]) / 1000.0
-    except ValueError:
-        dens_g = 1.24 / 1000.0
-    to_g = fil_area * dens_g
+    brick_desc, elem_desc = _describe(max(elem_cells, key=len), elements)
     tower_g = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"]) * to_g
     total_e = finish_e = 0.0
     limiting = (0.0, None, 0.0)
@@ -2207,7 +2588,9 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             finish_e += used
         need = need_of(li)
         if need > 0:
-            available = base + hidden * (limit_k - 1.0)
+            deferred = sum(length * epm for pid, _, _, _, _, length, epm, _ in job.segs
+                           if job.meta[pid][0] == "slope_face")
+            available = base + hidden * (limit_k - 1.0) - deferred
             utilization = need / available if available > 0 else float("inf")
             if utilization > limiting[0]:
                 limiting = (utilization, li, available)
@@ -2219,13 +2602,14 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     purge_report = ("The tightest purge layer at " + purge_layer_report(limiting_li, available)
                     if limiting_li is not None else "No purge was required by the brick layers.")
     finish_report = f"The top piece used {finish_g:.2f} g after the final purge layer."
+    extra_report = (f" Used {len(finish_at)} extra tower {'visit' if len(finish_at) == 1 else 'visits'} for the top block."
+                    if finish_at else "")
     grams = (f"filament: bricks {brick_g:.1f} g vs normal tower {tower_g:.1f} g"
              + (f" ({finish_g:.1f} g of it finishes the top piece)" if finish_g >= 0.1 else ""))
     msg = (f"Brick tower: {brick_desc} per level; stack = {elem_desc}. {grams}"
-           + (f"; {injected_layers} layers added" if injected_layers else "")
            + (f"; worst layer over-extruded {worst[0]*100-100:.0f}%" if worst[0] > 1.0 else "")
            + ("; " + "; ".join(notes) if notes else "")
-           + f". {purge_report} {finish_report}"
+           + f". {purge_report} {finish_report}{extra_report}"
            + (f" {cap_report}" if cap_report else ""))
     header = (f"{MARK} v{PLUGIN_VERSION}: {msg}\n"
               f"{MARK} footprint X{foot[0]:.2f}..{foot[2]:.2f} Y{foot[1]:.2f}..{foot[3]:.2f}\n")
@@ -2240,13 +2624,22 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 insert_at = k
                 break
     final.insert(insert_at, header)
-    pieces, counts = piece_counts(elements)
+    levels, counts = describe_piece_levels(elements, elem_cells)
+    pieces = counts.total()
     unfinished = sum(e.get("pieces", 0) for e in elements if not e["complete"])
-    short = (f"Brick tower built: {pieces} pieces ({counts}; {len(elements)} levels)"
-             + (f", {unfinished} unfinished on top" if unfinished else "")
-             + f". Bricks use {brick_g:.1f} g of filament; the normal tower would use {tower_g:.1f} g"
-             + (f" ({finish_g:.1f} g extra finishes the top piece)." if finish_g >= 0.1 else ".")
-             + (f" {cap_report}" if cap_report else ""))
+    extra_g = round(brick_g - tower_g, 2)
+    piece_count = f"{pieces} {'piece' if pieces == 1 else 'pieces'}"
+    if unfinished:
+        piece_count += f" ({unfinished} unfinished)"
+    overview = (
+        piece_count,
+        f"{len(levels)} tower {'level' if len(levels) == 1 else 'levels'}",
+        f"{abs(extra_g):.2f} g {'less' if extra_g < 0 else 'extra'} vs stock tower",
+    )
+    piece_totals = [f"{n} × {label}" for label, n in counts.items()]
+    short = " · ".join(overview) + "."
+    if piece_totals:
+        short += " " + ", ".join(piece_totals) + "."
     banner = ("; ==================== BRICK PRIME TOWER ====================\n"
               f"; {short}\n"
               f"; {purge_report}\n"
@@ -2265,118 +2658,61 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         end_at = next((k for k, ln in enumerate(final) if CONFIG_START_RE.match(ln.strip())), len(final))
     final.insert(end_at, banner)
     info = {"short": short,
-            "preview_levels": preview_piece_levels(elements, elem_cells),
-            "preview_html": build_preview(bricks, specs, jobs, elements, styles_used, style_name, short,
-                                          purge_report, finish_report)}
+            "preview_levels": levels,
+            "preview_html": build_preview(levels, overview, piece_totals)}
     return "".join(final), msg, info
 
 
-KIND_COLORS = {"wall": "#4a7bd0", "tube": "#4a7bd0", "pin": "#4a7bd0", "socket": "#8e6cd1", "hole": "#8e6cd1",
-               "fill": "#e3a33b", "deck": "#3aa17e", "deck_edge": "#3aa17e", "stud": "#d9534f", "spacer": "#9aa0a6",
-               "spacer_cap": "#9aa0a6", "brim": "#b8b8b8"}
-
-
-def _esc(s):
-    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def build_preview(bricks, specs, jobs, elements, styles_used, style_name, headline, purge_report, finish_report):
-    if not bricks or not specs:
+def build_preview(levels, overview, piece_totals):
+    if not levels:
         return ""
-    by_elem = {}
-    for li in sorted(specs):
-        by_elem.setdefault(specs[li].elem, []).append(specs[li])
-
-    def pick(pred):
-        for li in sorted(specs):
-            if pred(specs[li]):
-                return specs[li]
-        return None
-
-    views = []
-    sock = pick(lambda s: s.region == "cavity" and s.v < SOCKET_D and not s.first
-                and styles_used[s.elem][0] == "holes")
-    if sock:
-        views.append(("Socket plate (studs from below go in here)", sock))
-    cav = pick(lambda s: s.region == "cavity" and s.v >= SOCKET_D + 1 and styles_used[s.elem][0] == "tubes"
-               and styles_used[s.elem][1] == 0) or pick(lambda s: s.region == "cavity" and s.v >= SOCKET_D + 1)
-    if cav:
-        views.append(("Inside the brick: walls and tubes" + ("" if styles_used[cav.elem][1] == 0 else " + fill"), cav))
-    deck = pick(lambda s: s.region == "deck")
-    if deck:
-        views.append(("Top deck", deck))
-    stud = pick(lambda s: s.region == "studs" and s.spacer) or pick(lambda s: s.region == "studs")
-    if stud:
-        views.append(("Studs" + (" inside the breakaway spacer" if stud.spacer else ""), stud))
-
-    pad = 2.0
-    x0 = min(b.outer[0] for b in bricks) - pad
-    y0 = min(b.outer[1] for b in bricks) - pad
-    x1 = max(b.outer[2] for b in bricks) + pad
-    y1 = max(b.outer[3] for b in bricks) + pad
-    w, h = x1 - x0, y1 - y0
-    svgs = []
-    sections = [(title, spec.z, [p for p in jobs[spec.idx][0] if p.kind not in ("brim", "spacer_cap")])
-                for title, spec in views]
-    cap = next((paths for paths, _ in jobs.values() if any(p.kind == "spacer_cap" for p in paths)), None)
-    if cap:
-        paths = [p for p in cap if p.kind == "spacer_cap"]
-        sections.append(("Solid spacer cap", paths[0].z, paths))
-    for title, z, paths in sections:
-        lines = []
-        for p in paths:
-            pts = " ".join(f"{x - x0:.2f},{y1 - y:.2f}" for (x, y) in p.pts)
-            lines.append(f'<polyline points="{pts}" fill="none" stroke="{KIND_COLORS.get(p.kind, "#888")}" '
-                         f'stroke-width="{p.w * 0.9:.2f}" stroke-linecap="round" stroke-linejoin="round"/>')
-        svgs.append(f'<figure><svg viewBox="0 0 {w:.1f} {h:.1f}" role="img" aria-label="{_esc(title)}">'
-                    + "".join(lines) + f'</svg><figcaption>{_esc(title)}<br><small>Z {z:.2f} mm</small>'
-                    '</figcaption></figure>')
+    overview_items = "".join(f"<li>{escape(item)}</li>" for item in overview)
+    totals = ""
+    if piece_totals:
+        items = "".join(f"<li>{escape(item)}</li>" for item in piece_totals)
+        totals = f'<section><h2>Piece totals</h2><ul class="piece-mix">{items}</ul></section>'
 
     rows = []
-    zmax = max(s.z for s in specs.values())
-    H = 260.0
-    sc = H / max(zmax, 1.0)
-    bw = 120.0
-    for e_idx, el in enumerate(elements):
-        ss = by_elem.get(e_idx, [])
-        if not ss:
-            continue
-        zb = min(s.z - s.t for s in ss)
-        zt = max(s.z for s in ss)
-        body_top = max((s.z for s in ss if s.region != "studs"), default=zt)
-        yb, yt, ybody = H - zb * sc, H - zt * sc, H - body_top * sc
-        sty = styles_used[e_idx]
-        col = "#3aa17e" if sty[1] == 0 else ("#e3a33b" if sty[1] < 1 else "#d9534f")
-        rows.append(f'<rect x="10" y="{ybody:.1f}" width="{bw}" height="{max(yb - ybody, 1):.1f}" rx="2" fill="{col}" opacity="0.85"/>')
-        if zt > body_top:
-            for k in range(4):
-                rows.append(f'<rect x="{18 + k * 28}" y="{yt:.1f}" width="16" height="{max(ybody - yt, 1):.1f}" fill="{col}" opacity="0.85"/>')
-        label = f"{elem_label(el)}: {style_name(sty)}" + ("" if el["complete"] else " (unfinished)")
-        rows.append(f'<text x="{bw + 22}" y="{(yb + ybody) / 2 + 4:.1f}" class="lbl">{_esc(label)}</text>')
-    stack = (f'<svg viewBox="0 0 420 {H + 10:.0f}" class="stack" role="img" aria-label="Brick stack">'
-             + "".join(rows) + "</svg>")
-    legend = "".join(f'<span><i style="background:{c}"></i>{k}</span>' for k, c in
-                     (("walls / tubes", "#4a7bd0"), ("socket plate", "#8e6cd1"), ("fill", "#e3a33b"),
-                      ("deck", "#3aa17e"), ("studs", "#d9534f"), ("spacer", "#9aa0a6")))
-    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Brick Prime Tower</title><style>
-:root{{--bg:#ffffff;--fg:#1f2328;--muted:#656d76;--card:#f6f8fa;--line:#d0d7de}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#1e1f22;--fg:#e6e6e6;--muted:#9aa0a6;--card:#2a2b2f;--line:#3a3b40}}}}
-body{{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:13px system-ui,sans-serif}}
-h1{{font-size:15px;margin:0 0 4px}}p{{margin:0 0 12px;color:var(--muted)}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}}
-figure{{margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}}
-figure svg{{width:100%;height:auto;display:block}}figcaption{{margin-top:6px}}small{{color:var(--muted)}}
-.legend{{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}}.legend i{{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}}
-.stackbox{{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:12px}}
-.stack{{width:100%;max-width:520px;height:auto}}.lbl{{fill:var(--fg);font-size:11px}}
-</style></head><body>
-<h1>{_esc(headline)}</h1>
-<p>{_esc(purge_report).replace('mm^3', 'mm&sup3;')}<br>{_esc(finish_report)}</p>
-<p>These are the toolpaths written into the exported G-code. OrcaSlicer's normal preview still shows the original tower; drag the exported .gcode into OrcaSlicer to see it as printed.</p>
-<div class="legend">{legend}</div>
-<div class="grid">{''.join(svgs)}</div>
-<div class="stackbox"><b>Stack (bottom to top)</b>{stack}</div>
-</body></html>"""
+    for level, pieces in reversed(levels):
+        items = "".join(f"<li>{escape(piece)}</li>" for piece in pieces)
+        row_class = ' class="scaffold"' if pieces == ["Scaffold only"] else ""
+        rows.append(f'<tr{row_class}><th scope="row">Level {level}</th><td><ul>{items}</ul></td></tr>')
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brick tower</title>
+<style>
+:root{{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636d;--line:#d8dee4}}
+@media (prefers-color-scheme:dark){{
+  :root{{--bg:#2b2b2b;--fg:#e2e2e2;--muted:#ababab;--line:#46474c}}
+}}
+body{{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}}
+main{{max-width:680px;margin-inline:auto;padding:20px}}
+h1{{margin:0 0 8px;font-size:22px;line-height:1.2}}
+h2,caption{{margin:0 0 6px;font-size:15px;font-weight:650}}
+section,table{{margin-top:20px}}
+ul{{margin:0;padding:0;list-style:none}}
+.overview,.piece-mix{{display:flex;flex-wrap:wrap;gap:4px 18px}}
+.overview{{font-weight:600}}
+.overview li,.piece-mix li,th{{font-variant-numeric:tabular-nums}}
+table{{width:100%;border-collapse:collapse}}
+caption,th,td{{text-align:left}}
+caption span{{margin-inline-start:8px;color:var(--muted);font-size:13px;font-weight:400}}
+th,td{{border-top:1px solid var(--line);padding:8px 0;vertical-align:top}}
+th{{width:1%;padding-inline-end:20px;white-space:nowrap;font-weight:600}}
+td li+li{{margin-top:2px}}
+.scaffold td{{color:var(--muted)}}
+</style></head>
+<body><main>
+<h1>Brick tower</h1>
+<ul class="overview" aria-label="Tower summary">{overview_items}</ul>
+{totals}
+<table>
+<caption>Tower levels <span>Top to bottom</span></caption>
+<tbody>{''.join(rows)}</tbody>
+</table>
+</main></body></html>"""
 
 
 def guard_pass(out_lines, rect, st):
@@ -2476,8 +2812,9 @@ def guard_pass(out_lines, rect, st):
             trk.z = phys_z
             continue
         if lifted:
-            abs_z(virt_z, f_prev)
-            phys_z = virt_z
+            # An absolute move with its own Z can leave from the safe height.
+            if not (trk.abs_xyz and mv["has_z"]):
+                abs_z(virt_z, f_prev)
             lifted = False
         res.append(ln)
         phys_z = virt_z = tz
@@ -2485,42 +2822,55 @@ def guard_pass(out_lines, rect, st):
     return res
 
 
-CONFIG_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+CONFIG_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OrcaBricks settings</title><style>
 :root{--bg:#ffffff;--fg:#1f2328;--muted:#656d76;--card:#f6f8fa;--line:#d0d7de;--on:#2f7d4f;--field:#ffffff}
 @media (prefers-color-scheme:dark){:root{--bg:#2b2b2b;--fg:#e2e2e2;--muted:#a0a0a0;--card:#333438;--line:#46474c;--on:#5cc489;--field:#3a3a3a}}
-body{font:13px system-ui,sans-serif;margin:14px;color:var(--fg);background:var(--bg)}
+body{font:13px system-ui,sans-serif;margin:18px;color:var(--fg);background:var(--bg)}
+#settings-form{max-width:640px;margin-inline:auto}
+h1{margin:0 0 12px;font-size:18px}
 h3{margin:18px 0 4px;font-size:13px}p.hint{margin:0 0 8px;color:var(--muted)}
 .row{display:flex;gap:8px;align-items:center;margin:6px 0}.sub{color:var(--muted);margin:0 0 6px 26px}
-.piece-list,.size-list{border-bottom:1px solid var(--line);max-width:640px}
-.piece{display:grid;grid-template-columns:72px minmax(0,1fr) 58px;gap:12px;align-items:center;
-  min-height:44px;padding:3px 8px;border-top:1px solid var(--line)}
-label.piece{cursor:pointer}
-label.piece:hover{background:var(--card)}
+.piece-options{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;margin-top:18px}
+.piece-options h3{margin-top:0}
+.piece-list,.size-list{border-top:1px solid var(--line)}
+.piece,.size{display:grid;align-items:center;column-gap:10px;padding:4px 6px;border-bottom:1px solid var(--line)}
+.piece{grid-template-columns:54px minmax(0,1fr) 16px;min-height:39px}
+.piece--fixed{grid-template-columns:54px minmax(0,1fr) auto}
+.size{grid-template-columns:52px minmax(0,1fr) 16px;min-height:32px}
+label.piece,.size{cursor:pointer}
+label.piece:hover,.size:hover{background:var(--card)}
 .piece:focus-within,.size:focus-within{outline:2px solid var(--on);outline-offset:-2px}
-.piece input,.piece-fixed{grid-column:3;grid-row:1;justify-self:center}
+.piece input,.piece-fixed,.size input{grid-column:3;grid-row:1;justify-self:end}
 .piece input,.size input{width:16px;height:16px;margin:0;color-scheme:light dark;accent-color:var(--on);cursor:pointer}
-.piece svg{grid-column:1;grid-row:1;width:72px;height:42px;color:var(--on);fill:currentColor}
+.piece svg{grid-column:1;grid-row:1;width:54px;height:34px;color:var(--on);fill:currentColor}
 .piece input:not(:checked) ~ svg{color:var(--muted)}
 .piece svg .top{opacity:.34}.piece svg .front{opacity:.72}
 .piece-copy{grid-column:2;grid-row:1}
 .piece-copy small,.piece-fixed{display:block;color:var(--muted);font-size:12px;line-height:1.4}
-.piece-fixed{font-weight:600;white-space:nowrap}
-@media (max-width:360px){.piece{grid-template-columns:56px minmax(0,1fr) 54px;gap:8px}.piece svg{width:56px}}
-.size-list{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));border-top:1px solid var(--line)}
-.size{display:grid;grid-template-columns:auto auto;grid-template-rows:30px auto;justify-content:center;
-  align-items:center;column-gap:6px;padding:6px 0 8px;cursor:pointer}
-.size:hover{background:var(--card)}
-.size input{grid-column:1;grid-row:2}
-.size-name{grid-column:2;grid-row:2;font-weight:600;font-variant-numeric:tabular-nums}
-.footprint{--stud-pitch:10px;grid-column:1/-1;grid-row:1;justify-self:center;display:grid;grid-auto-rows:var(--stud-pitch);place-items:center;
+.piece-copy small strong{color:var(--fg);font-weight:600}
+.piece-fixed{white-space:nowrap}
+.size-name{grid-column:2;grid-row:1;font-weight:600;font-variant-numeric:tabular-nums}
+.footprint{--stud-pitch:min(10px, calc(52px / var(--stud-cols)), calc(24px / var(--stud-rows)));
+  grid-column:1;grid-row:1;justify-self:center;display:grid;
+  grid-template-columns:repeat(var(--stud-cols),var(--stud-pitch));grid-auto-rows:var(--stud-pitch);place-items:center;
   color:var(--muted);background:var(--card);outline:1px solid currentColor;outline-offset:-1px}
-.footprint i{width:7px;height:7px;border-radius:50%;background:currentColor}
+.footprint i{width:calc(var(--stud-pitch) * .62);aspect-ratio:1;border-radius:50%;background:currentColor}
 .size input:checked ~ .footprint{color:var(--on)}
-@media (max-width:600px){.size-list{grid-template-columns:repeat(5,minmax(0,1fr))}}
-@media (max-width:420px){.size-list{grid-template-columns:repeat(3,minmax(0,1fr))}}
-details{margin-top:16px}summary{cursor:pointer;font-weight:600}
+@media (max-width:519px){
+  .piece-options{grid-template-columns:minmax(0,1fr);gap:16px}
+  .size-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+}
+@media (max-width:300px){.size-list{grid-template-columns:minmax(0,1fr)}}
+.tuning{max-width:640px;margin-top:18px;border-block-end:1px solid var(--line)}
+.tuning details{border-block-start:1px solid var(--line)}
+.tuning summary{padding:10px 0;cursor:pointer;font-weight:600;font-size:14px}
+.tuning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;padding:4px 0 18px}
+.tuning-field{display:grid;grid-template-rows:auto auto 1fr;align-content:start;gap:6px;font-weight:500}
+.tuning-field input[type=number]{box-sizing:border-box;width:100%;max-width:156px;min-height:36px;
+  font:inherit;font-variant-numeric:tabular-nums}
+.tuning-field small{color:var(--muted);font-size:12px;font-weight:400;line-height:1.4}
+@media (max-width:430px){.tuning-grid{grid-template-columns:1fr;gap:12px}}
 input[type=number],select{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:3px 5px}
-input[type=number]{width:78px}
 button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 #last-preview{margin:0;flex:none}
 #last-preview:disabled{color:var(--muted);cursor:default}
@@ -2532,6 +2882,9 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 #preview-pieces li span:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
 #s{margin-left:10px;color:var(--muted)}
 </style></head><body>
+<form id="settings-form" novalidate>
+<h1>OrcaBricks settings</h1>
+<p id="settings-scope" class="hint" hidden></p>
 <label class="row"><input type="checkbox" id="enabled"> <b>Build bricks from the prime tower</b></label>
 <label class="row"><input type="checkbox" id="allow_mixed_materials"> Allow mixed materials</label>
 <p class="sub">Off: the normal tower is kept when the print mixes filaments that may not stick to each other (for example PLA + PETG, or soluble supports).</p>
@@ -2542,17 +2895,25 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 </div>
 <ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
 
+<h3>Tower layout</h3>
+<label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
+<p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
+<label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
+<p class="sub">Requires a solid spacer cap. Rotating can use more filament for support.</p>
+
+<div class="piece-options">
+<div>
 <h3 id="piece-types">Piece types</h3>
-<p class="hint" id="piece-hint">Choose the heights and shapes OrcaBricks can use to hold the tower's purge.</p>
+<p class="hint" id="piece-hint">Choose which pieces the tower can use.</p>
 <div class="piece-list" role="group" aria-labelledby="piece-types" aria-describedby="piece-hint">
- <div class="piece">
+ <div class="piece piece--fixed">
   <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
    <path class="front" d="M9 18H55V36H9Z"/><path d="M55 18L69 10V28L55 36Z"/>
    <path class="top" d="M9 18L23 10H69L55 18Z"/>
    <path d="M23 11H35V14A6 2.5 0 0 1 23 14Z M45 11H57V14A6 2.5 0 0 1 45 14Z"/>
    <ellipse class="front" cx="29" cy="11" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
   </svg>
-  <div class="piece-copy"><b>Brick</b><small>9.6 mm body. Fallback when another shape can't hold the purge.</small></div>
+  <div class="piece-copy"><b>Brick</b><small>Full-height fallback.</small></div>
   <span class="piece-fixed">Always on</span>
  </div>
  <label class="piece">
@@ -2563,7 +2924,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <path d="M23 17H35V20A6 2.5 0 0 1 23 20Z M45 17H57V20A6 2.5 0 0 1 45 20Z"/>
    <ellipse class="front" cx="29" cy="17" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="17" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="medium-name">Medium brick</b><small id="medium-desc">6.4 mm body. As tall as two plates, with studs on top.</small></span>
+  <span class="piece-copy"><b id="medium-name">Medium brick</b><small id="medium-desc">Two plates tall.</small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_plates" aria-labelledby="plate-name" aria-describedby="plate-desc">
@@ -2573,7 +2934,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <path d="M23 23H35V26A6 2.5 0 0 1 23 26Z M45 23H57V26A6 2.5 0 0 1 45 26Z"/>
    <ellipse class="front" cx="29" cy="23" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="23" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="plate-name">Plate</b><small id="plate-desc">3.2 mm body. The shortest studded piece.</small></span>
+  <span class="piece-copy"><b id="plate-name">Plate</b><small id="plate-desc">Thin and studded.</small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_tiles" aria-labelledby="tile-name" aria-describedby="tile-desc">
@@ -2581,7 +2942,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <path class="front" d="M9 30H55V36H9Z"/><path d="M55 30L69 22V28L55 36Z"/>
    <path class="top" d="M9 30L23 22H69L55 30Z"/>
   </svg>
-  <span class="piece-copy"><b id="tile-name">Tile</b><small id="tile-desc">Smooth top. Can replace the top plate.</small></span>
+  <span class="piece-copy"><b id="tile-name">Tile</b><small id="tile-desc"><strong>Top level only.</strong> Requires plates.</small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_slopes" aria-labelledby="slope-name" aria-describedby="slope-desc">
@@ -2590,7 +2951,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <path opacity=".48" d="M9 32L23 24L37 10L23 18Z"/><path class="top" d="M23 18L37 10H69L55 18Z"/>
    <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="slope-name">45&deg; slope</b><small id="slope-desc">Roof piece. Can replace the top brick.</small></span>
+  <span class="piece-copy"><b id="slope-name">45&deg; slope</b><small id="slope-desc"><strong>Top level only.</strong></small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_round" aria-labelledby="round-name" aria-describedby="round-desc">
@@ -2599,32 +2960,70 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <ellipse class="top" cx="39" cy="11" rx="20" ry="7"/>
    <path d="M33 6H45V9A6 2.5 0 0 1 33 9Z"/><ellipse class="front" cx="39" cy="6" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Round 2&times;2 and 1&times;1 pieces for upper tower levels.</small></span>
+  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">For upper levels, including the top.</small></span>
  </label>
 </div>
+</div>
 
+<div>
 <h3 id="size-title">Piece sizes</h3>
-<p class="hint" id="size-hint">Choose at least one size. OrcaBricks tries the largest selected sizes first.</p>
+<p class="hint" id="size-hint">Choose at least one size.</p>
 <div class="size-list" id="sizes" role="group" aria-labelledby="size-title" aria-describedby="size-hint"></div>
+</div>
+</div>
 
-<h3>Options</h3>
-<label class="row"><input type="checkbox" id="finish_last_brick"> Keep printing the top piece after the last colour change</label>
-<label class="row">Brick style <select id="brick_style"><option value="auto">Auto</option><option value="authentic">Authentic (always hollow)</option><option value="solid">Solid</option></select></label>
-<p class="sub" style="margin-left:0">Auto keeps bricks hollow when the purge fits, and fills them above the stud socket when it doesn't.</p>
-
-<details><summary>Fit &amp; print (advanced)</summary>
-<label class="row"><input type="number" step="0.01" id="stud_clearance"> Stud fit clearance (mm)</label>
-<label class="row"><input type="number" step="0.01" id="stud_diameter"> Stud diameter (mm)</label>
-<label class="row"><input type="number" step="0.01" id="breakaway_gap"> Breakaway gap between levels (mm)</label>
-<label class="row"><input type="checkbox" id="solid_spacer_cap"> Solid spacer cap (experimental)</label>
-<label class="row"><input type="number" step="0.01" id="line_width"> Line width (mm)</label>
-<label class="row"><input type="number" step="1" id="brick_speed"> Brick speed (mm/s)</label>
-<label class="row"><input type="number" step="1" id="first_layer_speed"> First layer speed (mm/s)</label>
-<label class="row"><input type="number" step="1" id="brim_loops"> Minimum brim loops</label>
-<label class="row"><input type="number" step="0.05" id="max_hidden_flow"> Max flow on hidden inner lines (1.5 = 150%)</label>
-<label class="row"><input type="number" step="0.5" id="footprint_grow"> Grow footprint (mm, only if the area is clear)</label>
-</details>
-<button id="save">Save</button><span id="s"></span>
+<div class="tuning">
+  <details open>
+    <summary>Breakaway</summary>
+    <label class="row"><input type="checkbox" id="solid_spacer_cap"> Solid spacer cap</label>
+    <div class="tuning-grid">
+      <label class="tuning-field">Gap between levels (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Extra clearance around studs (mm)<input type="number" min="0" step="0.01" id="spacer_stud_relief" required><small>Added per side to help the spacer release.</small></label>
+      <label class="tuning-field">Base spacer clearance (mm)<input type="number" min="0" step="0.01" id="spacer_clearance" required></label>
+      <label class="tuning-field">Extra gap below capped spacer (mm)<input type="number" min="0" step="0.01" id="capped_stud_lift" required><small>Scales down when the breakaway gap is below 0.30 mm.</small></label>
+      <label class="tuning-field">Spacer density<input type="number" min="0.05" max="1" step="0.01" id="spacer_density" required><small>0.25 = 25%. Purge can raise the density.</small></label>
+      <label class="tuning-field">Spacer contact density<input type="number" min="0.05" max="1" step="0.01" id="spacer_interface_density" required><small>Density at the first and last spacer layers.</small></label>
+    </div>
+  </details>
+  <details>
+    <summary>Studs and sockets</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Stud diameter (mm)<input type="number" step="0.01" id="stud_diameter" required></label>
+      <label class="tuning-field">Stud height (mm)<input type="number" min="0.2" max="3" step="0.01" id="stud_height" required></label>
+      <label class="tuning-field">Stud tip radius (mm)<input type="number" min="0" max="1" step="0.01" id="stud_tip_radius" required></label>
+      <label class="tuning-field">Stud fit clearance (mm)<input type="number" step="0.01" id="stud_clearance" required></label>
+      <label class="tuning-field">Socket depth (mm)<input type="number" min="0.1" max="3" step="0.01" id="socket_depth" required></label>
+      <label class="tuning-field">Socket entrance layers<input type="number" min="0" step="1" id="socket_entry_layers" required><small>0 turns off the dedicated entrance layers.</small></label>
+      <label class="tuning-field">Extra bottom socket opening (mm)<input type="number" min="0" step="0.01" id="socket_mouth_relief" required><small>Added to the profile's elephant foot compensation.</small></label>
+      <label class="tuning-field">Top deck thickness (mm)<input type="number" min="0.1" max="3" step="0.01" id="deck_thickness" required></label>
+    </div>
+  </details>
+  <details>
+    <summary>Fill and support</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
+      <label class="tuning-field">Extra filament to replace scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>Allowance for the whole tower. Set 0 to use the existing budget.</small></label>
+      <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
+    </div>
+  </details>
+  <details>
+    <summary>Print and travel</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Line width (mm)<input type="number" step="0.01" id="line_width" required></label>
+      <label class="tuning-field">Minimum brim loops<input type="number" step="1" id="brim_loops" required></label>
+      <label class="tuning-field">Brick speed (mm/s)<input type="number" step="0.1" id="brick_speed" required></label>
+      <label class="tuning-field">First layer speed (mm/s)<input type="number" step="0.1" id="first_layer_speed" required></label>
+      <label class="tuning-field">Bridge and cap speed (mm/s)<input type="number" min="0" step="0.1" id="bridge_speed" required><small>Also caps socket entrance speed. 0 uses first layer speed.</small></label>
+      <label class="tuning-field">Max purge speed (mm/s)<input type="number" min="1" step="0.1" id="max_purge_speed" required></label>
+      <label class="tuning-field">Fallback travel speed (mm/s)<input type="number" min="1" step="0.1" id="travel_speed" required><small>Used when the sliced file gives no travel speed.</small></label>
+      <label class="tuning-field">Lift above printed bricks (mm)<input type="number" min="0.01" step="0.01" id="z_lift" required></label>
+      <label class="tuning-field">Gap between bricks (mm)<input type="number" min="0" step="0.01" id="brick_gap" required></label>
+      <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>Use when there is room around the tower.</small></label>
+    </div>
+  </details>
+</div>
+<button type="button" id="save" disabled>Save</button><span id="s" role="status"></span>
+</form>
 <script>
 const D = __DEFAULTS__;
 const lastPreview = __LAST_PREVIEW__;
@@ -2648,35 +3047,201 @@ if (lastPreview) {
     button.setAttribute('aria-expanded', String(!list.hidden));
   });
 }
-const SIZES = ["2x6","2x4","2x3","2x2","1x6","1x4","1x3","1x2","1x1"];
+const SIZES = ["2x4","2x3","2x2","1x4","1x3","1x2","1x1"];
 const ids = Object.keys(D);
-function parse(c){ if(typeof c==='string'){try{return JSON.parse(c||'{}')}catch(e){return {}}} return c||{}; }
+const host = window.orca;
+const form = document.getElementById('settings-form');
+const save = document.getElementById('save');
+const status = document.getElementById('s');
+const scopeNote = document.getElementById('settings-scope');
 const box = document.getElementById('sizes');
-for (const size of SIZES) {
-  const [rows, columns] = size.split('x').map(Number);
-  const label = document.createElement('label');
-  label.className = 'size';
-  label.innerHTML = `<input type="checkbox" data-size="${size}">
-    <span class="footprint" aria-hidden="true" style="grid-template-columns:repeat(${columns},var(--stud-pitch))">${'<i></i>'.repeat(rows * columns)}</span>
-    <span class="size-name">${rows}&times;${columns}</span>`;
-  box.appendChild(label);
+let saved = {};
+let savedSizes = [];
+let loaded = false;
+let pendingSave = null;
+let saveTimer;
+
+function parseConfig(config) {
+  const value = typeof config === 'string' ? JSON.parse(config || '{}') : config;
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function parseSizeList(value) {
+  const sizes = new Set();
+  for (const entry of String(value).replace(/\s*([xX*])\s*/g, 'x').split(/[,;\s]+/)) {
+    const match = /^(\d+)x(\d+)$/.exec(entry);
+    if (!match) continue;
+    const a = Number(match[1]), b = Number(match[2]);
+    const rows = Math.min(a, b), columns = Math.max(a, b);
+    const size = `${rows}x${columns}`;
+    if (size === '1x6' || size === '2x6') continue;
+    if (rows >= 1 && rows <= 8 && columns <= 16) sizes.add(size);
+  }
+  return [...sizes];
+}
+
+function fillSizes() {
+  box.replaceChildren();
+  for (const size of new Set([...SIZES, ...savedSizes])) {
+    const [rows, columns] = size.split('x').map(Number);
+    const label = document.createElement('label');
+    label.className = 'size';
+    label.innerHTML = `<input type="checkbox" data-size="${size}">
+      <span class="footprint" aria-hidden="true" style="--stud-cols:${columns};--stud-rows:${rows}">${'<i></i>'.repeat(rows * columns)}</span>
+      <span class="size-name">${rows}&times;${columns}</span>`;
+    label.firstElementChild.checked = savedSizes.includes(size);
+    box.appendChild(label);
+  }
 }
 box.addEventListener('change', e => {
   if (!box.querySelector(':checked')) e.target.checked = true;
 });
-function fill(c){
-  for(const k of ids){ const el=document.getElementById(k); if(!el) continue; const v=(k in c)?c[k]:D[k];
-    if(el.type==='checkbox') el.checked=!!v; else el.value=v; }
-  const want = String(('brick_sizes' in c)?c.brick_sizes:D.brick_sizes).toLowerCase().replace(/\s/g,'').split(/[,;]+/);
-  document.querySelectorAll('[data-size]').forEach(i=>{ const s=i.dataset.size; i.checked = want.includes(s) || want.includes(s.split('x').reverse().join('x')); });
-  if(!box.querySelector(':checked')) box.querySelector('[data-size="2x4"]').checked = true; }
-function read(){ const c={}; for(const k of ids){ const el=document.getElementById(k); if(!el){c[k]=D[k];continue;}
-    if(el.type==='checkbox') c[k]=el.checked; else if(typeof D[k]==='number') c[k]=parseFloat(el.value); else c[k]=el.value; }
-  c.brick_sizes = [...document.querySelectorAll('[data-size]:checked')].map(i=>i.dataset.size).join(',');
-  return c; }
-Promise.resolve(window.orca && window.orca.getConfig ? window.orca.getConfig() : '{}').then(c=>fill(parse(c))).catch(()=>fill({}));
-document.getElementById('save').onclick=()=>{ const s=document.getElementById('s');
-  Promise.resolve(window.orca.saveConfig(JSON.stringify(read()))).then(()=>s.textContent='Saved').catch(e=>s.textContent='Save failed: '+e); };
+
+function settingEnabled(value) {
+  return /^(1|true|yes|on)$/i.test(String(value).trim());
+}
+
+function legacyFinishEnabled(config) {
+  return !Object.hasOwn(config, 'finish_last_brick') || settingEnabled(config.finish_last_brick);
+}
+
+function validNumber(input) {
+  const validity = input.validity;
+  // The arrow increment still allows finer values to be entered or loaded.
+  return Number.isFinite(input.valueAsNumber) && !validity.rangeUnderflow && !validity.rangeOverflow
+    && (input.step !== '1' || !validity.stepMismatch);
+}
+
+function fill(config) {
+  saved = config;
+  const hasLegacyFinish = Object.hasOwn(config, 'finish_last_brick') || Object.hasOwn(config, 'extra_finish_visits');
+  for (const key of ids) {
+    const el = document.getElementById(key);
+    if (!el) continue;
+    const value = Object.hasOwn(config, key) ? config[key]
+      : key === 'finish_top_block' && hasLegacyFinish
+        ? legacyFinishEnabled(config) && settingEnabled(config.extra_finish_visits)
+        : D[key];
+    if (el.type === 'checkbox') {
+      el.checked = settingEnabled(value);
+    } else {
+      el.value = value;
+      if (el.type === 'number' && !validNumber(el)) el.value = D[key];
+    }
+  }
+  savedSizes = parseSizeList(config.brick_sizes ?? D.brick_sizes);
+  if (!savedSizes.length) savedSizes = ['2x4'];
+  fillSizes();
+}
+
+function read() {
+  const config = {...saved};
+  for (const key of ids) {
+    const el = document.getElementById(key);
+    if (!el) continue;
+    if (el.type === 'checkbox') config[key] = el.checked;
+    else if (el.type === 'number') config[key] = el.valueAsNumber;
+    else config[key] = el.value;
+  }
+  // Keep an old explicit last-purge cutoff when the user leaves finishing off.
+  if (!config.finish_top_block && !Object.hasOwn(saved, 'finish_top_block') && !legacyFinishEnabled(saved))
+    delete config.finish_top_block;
+  else
+    delete config.finish_last_brick;
+  delete config.extra_finish_visits;
+  delete config.brick_style;
+  delete config.minimum_inner_fill;
+  delete config.socket_fill_density;
+  const selected = new Set([...box.querySelectorAll(':checked')].map(el => el.dataset.size));
+  config.brick_sizes = [...new Set([...savedSizes, ...selected])].filter(size => selected.has(size)).join(',');
+  return config;
+}
+
+function updateSaveButton() {
+  const context = host?.getContext?.() ?? {};
+  const preset = context.scope === 'preset';
+  save.disabled = !loaded || pendingSave !== null || context.readOnly === true;
+  save.textContent = preset ? 'Apply to preset' : 'Save';
+  if (context.readOnly) {
+    scopeNote.textContent = 'This preset is read-only. Use an editable Process preset or set defaults under Plugins.';
+  } else if (preset) {
+    scopeNote.textContent = 'Apply changes here, then save the Process preset in OrcaSlicer to keep them after a restart.';
+  } else if (context.scope === 'global') {
+    scopeNote.textContent = 'Settings saved here become OrcaBricks defaults.';
+  } else {
+    scopeNote.textContent = '';
+  }
+  scopeNote.hidden = !scopeNote.textContent;
+}
+
+function sameSettings(a, b) {
+  return ids.every(key => a[key] === b[key]);
+}
+
+function finishSaving(message) {
+  clearTimeout(saveTimer);
+  pendingSave = null;
+  updateSaveButton();
+  status.textContent = message;
+}
+
+function receiveConfig(raw) {
+  let config;
+  try {
+    config = parseConfig(raw);
+  } catch {
+    if (!loaded) status.textContent = 'Could not load saved settings.';
+    return;
+  }
+  if (pendingSave === null) {
+    fill(config);
+    loaded = true;
+    updateSaveButton();
+    return;
+  }
+  // The host echoes the configuration after it accepts it.
+  if (!sameSettings(config, pendingSave)) return;
+  const latestEditsIncluded = sameSettings(read(), pendingSave);
+  saved = config;
+  savedSizes = parseSizeList(config.brick_sizes);
+  const preset = host.getContext?.()?.scope === 'preset';
+  finishSaving(latestEditsIncluded ? (preset ? 'Applied to preset' : 'Saved') : 'Apply your latest edits when ready.');
+}
+
+if (typeof host?.onConfig === 'function') {
+  host.onConfig(receiveConfig);
+} else if (typeof host?.getConfig === 'function') {
+  Promise.resolve().then(() => host.getConfig()).then(receiveConfig)
+    .catch(() => { status.textContent = 'Could not load saved settings.'; });
+} else {
+  status.textContent = 'OrcaSlicer settings are unavailable.';
+}
+
+form.addEventListener('input', () => { status.textContent = ''; });
+// OrcaSlicer's configuration iframe allows scripts but blocks form submission.
+save.addEventListener('click', () => {
+  if (save.disabled) return;
+  const invalid = [...form.querySelectorAll('input[type=number]')].find(el => !validNumber(el));
+  if (invalid) {
+    const section = invalid.closest('details');
+    if (section) section.open = true;
+    status.textContent = 'Check the highlighted value.';
+    invalid.reportValidity();
+    return;
+  }
+  const config = read();
+  pendingSave = config;
+  updateSaveButton();
+  status.textContent = 'Saving…';
+  saveTimer = setTimeout(() => finishSaving('OrcaSlicer did not confirm the save. Check the dialog for errors.'), 5000);
+  try {
+    host.saveConfig(config);
+    if (typeof host.onConfig !== 'function')
+      finishSaving('Save requested. Reopen the settings to verify.');
+  } catch {
+    finishSaving('Could not save settings.');
+  }
+});
 </script></body></html>"""
 
 
@@ -2707,7 +3272,7 @@ def _notify(built: bool, text: str, html: str):
             def show():
                 try:
                     try:
-                        ui.create_window(html=html, title="Brick Prime Tower", width=820, height=760)
+                        ui.create_window(html=html, title="Brick Prime Tower", width=600, height=660)
                     except TypeError:
                         ui.create_window(html=html, title="Brick Prime Tower")
                 except Exception:
