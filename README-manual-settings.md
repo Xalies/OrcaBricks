@@ -14,9 +14,9 @@ Use this guide to run OrcaBricks as a standalone post-processing script. You’l
 
 To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Use an existing, writable folder for the preview.
 
-Bambu Studio supplies the working G-code path automatically. OrcaBricks updates that file in place. After a successful conversion, `--preview` saves the HTML file for you to open in your browser. The preview shows piece totals, each tower level, and the filament difference compared with the stock tower.
+Bambu Studio supplies the working G-code path automatically. OrcaBricks updates that file in place when conversion succeeds. With `--preview`, each attempt writes HTML to the specified path. Open it in your browser to see piece totals, tower levels, and the filament difference on success, or the reason the conversion was skipped or failed.
 
-Look for `; BRICKTOWER` in the current export to confirm it was converted. The HTML file shows the last successful conversion, so a skipped run can leave a previous preview in place.
+Look for `; BRICKTOWER` in the current export to confirm it contains a brick tower. A skipped or failed conversion keeps the original G-code. The report replaces the previous HTML file at the same path.
 
 ## Other slicers and manual runs
 
@@ -50,6 +50,8 @@ For a quick override, add `--set key=value` to the end of the post-processing co
 
 To limit the tower to specific footprints, use a comma-separated list such as `--set brick_sizes=2x4,2x3,1x1`.
 
+Use `--set extra_filament_percent=10` to allow up to 10% more filament than the stock prime tower. A 20 g stock tower then allows 22 g for the whole brick tower, including scaffold and the top piece. Use `--set extra_filament_percent=auto` or `null` in JSON for Auto. If the planner cannot find a layout within the limit, it keeps the stock tower.
+
 ## Settings reference
 
 ### Pieces and tower layout
@@ -59,6 +61,7 @@ To limit the tower to specific footprints, use a comma-separated list such as `-
 | `enabled` | `true` | Run the OrcaBricks conversion |
 | `allow_mixed_materials` | `false` | Allow different material types in the same tower |
 | `brick_sizes` | `2x4,2x3,2x2,1x4,1x3,1x2,1x1` | Allowed footprints in studs |
+| `prefer_smaller_bricks` | `false` | Favour more smaller pieces when layouts cover the same space. Try smaller sizes first when replacing scaffold |
 | `allow_medium_bricks` | `true` | Allow 6.4 mm medium bricks |
 | `allow_plates` | `true` | Allow plates. Tiles also depend on this setting |
 | `allow_tiles` | `true` | Allow smooth tiles on the top level |
@@ -66,6 +69,7 @@ To limit the tower to specific footprints, use a comma-separated list such as `-
 | `allow_round` | `true` | Allow round pieces on eligible upper levels |
 | `alternate_levels` | `true` | Rotate alternate levels by 90° where they fit. Requires a solid spacer cap |
 | `finish_top_block` | `true` | Allow extra filament and tower visits to finish the top level |
+| `extra_filament_percent` | `null` (Auto) | Maximum whole-tower increase over stock. Set a whole number from `0` to `100`, or leave it on Auto for default planning |
 
 ### Breakaway spacers
 
@@ -98,7 +102,7 @@ To limit the tower to specific footprints, use a comma-separated list such as `-
 |---|---:|---|
 | `scaffold_density` | `0.15` | Fill density in the scaffold around pieces |
 | `scaffold_side_clearance` | `0.25` mm | Extra horizontal gap from 0 to 1 mm. Narrow supports may use less to keep a printable strip |
-| `scaffold_brick_extra_g` | `0.75` g | Extra filament allowance to replace scaffold with pieces. `0` uses the existing budget |
+| `scaffold_brick_extra_g` | `0.75` g | Extra filament allowance to replace scaffold with pieces in Auto mode. `0` uses the existing budget |
 | `max_hidden_flow` | `1.5` | Flow limit on hidden lines. `1.5` means 150% |
 | `line_width` | `0.45` mm | Extrusion line width for the pieces |
 | `brick_speed` | `40` mm/s | Normal piece printing speed |

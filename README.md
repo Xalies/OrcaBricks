@@ -1,8 +1,8 @@
 # OrcaBricks
 
-OrcaBricks turns the prime tower from a multicolour OrcaSlicer print into stackable building bricks, plates, and tiles. It aims to stay close to the stock tower’s footprint and filament use while keeping the purge tower’s job first.
+OrcaBricks turns the prime tower from a multicolour OrcaSlicer print into stackable bricks, plates, and tiles. The printer’s purge comes first, and OrcaBricks aims to reuse that filament while staying close to the stock tower’s footprint and filament use.
 
-The pieces you get depend on your tower size, layer height, and flush volumes. You can switch off individual piece types in the settings. Expect mixed colours, some cleanup, and variation in fit and finish. Options like finishing the top block can use extra filament. So far, all my 0.6.8 tests have passed.
+The pieces you get depend on your tower size, layer height, and how much filament the printer flushes when changing colours. Expect mixed colours, some cleanup, and variation in fit and finish from print to print.
 
 ## Set up in OrcaSlicer
 
@@ -34,9 +34,15 @@ On Windows and Linux, click the main menu button beside **File** and choose **Pl
 - To change a **Process preset**, open the **Others** tab in the left sidebar on **Prepare**. Scroll to **Plugin Configuration**, just below **Slicing Pipeline Plugin**, and click **Configure…** beside **Capabilities**. Edit the settings, click **Apply to preset**, then save with the disk icon beside the preset name.
 - To change **global defaults**, select **OrcaBricks Prime Tower** in the **Plugins** window, then open **Config → Brick Prime Tower**. Edit the settings and click **Save**.
 
+The **Extra filament** slider limits how much more the brick tower can use than the stock prime tower. For a 20 g stock tower, **10%** allows up to 22 g in total, including scaffold and the top piece. **Auto** uses the default planning rules. OrcaBricks keeps the stock tower if the limit rules out the brick layouts it tries.
+
+Turn on **Prefer smaller bricks** to favour more small pieces when layouts cover the same area and to try smaller sizes first when replacing scaffold. You can also choose which sizes and piece types to allow.
+
 ### Preview your bricks
 
 Slice a multicolour plate, then **export G-code or send the job to your printer**. When OrcaBricks finishes, click **Show bricks** in the notification to see the piece totals, the contents of each tower level, and the filament difference compared with stock. Use **Last brick preview** in the plugin settings to reopen the level breakdown during the same OrcaSlicer session.
+
+If OrcaBricks skips the conversion or runs into an error, click **Show details** in the notification. The HTML report explains what happened in plain language and suggests what to try when there’s a clear next step. In standalone mode, `--preview` saves either the brick preview or the failure report.
 
 ## Bambu Studio and other slicers
 

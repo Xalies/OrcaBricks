@@ -4,9 +4,9 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "OrcaBricks Prime Tower"
-# description = "Rebuilds the prime tower as stackable building bricks so purge filament becomes something useful."
+# description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.6.11"
+# version = "0.6.12"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -16,11 +16,12 @@ import math
 import os
 import re
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
 
-PLUGIN_VERSION = "0.6.11"
+PLUGIN_VERSION = "0.6.12"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -32,6 +33,7 @@ DEFAULTS: dict = {
     "enabled": True,
     "allow_mixed_materials": False,
     "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1",
+    "prefer_smaller_bricks": False,
     "allow_medium_bricks": True,
     "allow_plates": True,
     "allow_tiles": True,
@@ -39,6 +41,7 @@ DEFAULTS: dict = {
     "allow_round": True,
     "alternate_levels": True,
     "finish_top_block": True,
+    "extra_filament_percent": None,
     "line_width": 0.45,
     "brick_speed": 40.0,
     "first_layer_speed": 20.0,
@@ -71,6 +74,7 @@ DEFAULTS: dict = {
 }
 
 TUNING_LIMITS = {
+    "extra_filament_percent": (0, 100),
     "brick_gap": (0.0, math.inf),
     "spacer_clearance": (0.0, math.inf),
     "travel_speed": (1.0, math.inf),
@@ -142,7 +146,12 @@ def load_settings(raw: dict | None) -> dict:
             continue
         d = DEFAULTS[k]
         try:
-            if isinstance(d, bool):
+            if k == "extra_filament_percent":
+                percent = float(v)
+                if isinstance(v, bool) or not percent.is_integer():
+                    continue
+                value = int(percent)
+            elif isinstance(d, bool):
                 value = setting_enabled(v)
             elif isinstance(d, int):
                 value = int(v)
@@ -182,7 +191,11 @@ def parse_sizes(text: str) -> list[tuple[int, int]]:
 
 
 class Skip(Exception):
-    pass
+    def __init__(self, reason, *, title="Brick tower skipped", next_step="", details=""):
+        super().__init__(reason)
+        self.title = title
+        self.next_step = next_step
+        self.details = details
 
 
 CMD_RE = re.compile(r"^\s*([GMT])(\d+)(?:\.(\d+))?", re.I)
@@ -635,7 +648,10 @@ def socket_entry_paths(x0, y0, x1, y1, studs, r, w, z, t):
     return paths
 
 
-def pack_bricks(w: float, h: float, sizes, gap: float):
+def pack_bricks(w: float, h: float, sizes, gap: float, *, prefer_smaller=False):
+    piece_order = 1 if prefer_smaller else -1
+    if prefer_smaller:
+        sizes = sorted(sizes, key=lambda size: size[0] * size[1])
     memo = {}
 
     def solve(W, H):
@@ -658,9 +674,9 @@ def pack_bricks(w: float, h: float, sizes, gap: float):
                 items = cells + [(x + used_w, y, p, q) for (x, y, p, q) in right[2]] \
                               + [(x, y + used_h, p, q) for (x, y, p, q) in top[2]]
                 studs = sum(p * q for (_, _, p, q) in items)
-                score = (studs, -len(items))
+                score = (studs, piece_order * len(items))
                 if score > (best[0], best[1]):
-                    best = (studs, -len(items), items)
+                    best = (*score, items)
         memo[key] = best
         return best
 
@@ -699,7 +715,8 @@ def spacer_clearance_limits(st, capped):
     return min(outer, inner), outer
 
 
-def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, planning_limit=None):
+def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, planning_limit=None, *,
+                plates_between_levels=True):
     # Fit each brick's body, top and studs to the available slicer layers.
     allow_plates = settings["allow_plates"]
     socket_depth = settings["socket_depth"]
@@ -834,14 +851,17 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
             for base, (score, prefix) in sorted(states.items(), key=lambda item: item[1][0])[:3]:
                 for kind, height, studs in heights:
                     end, sp = simulate(i, base, height, studs)
-                    if not sp or (kind == "tile" and (end is None or end <= last_tower)):
+                    has_next = end is not None and end <= last_tower
+                    if not sp or (kind == "tile" and (has_next or end is None)):
+                        continue
+                    if kind == "plate" and has_next and not plates_between_levels:
                         continue
                     choice = prepare(kind, end, sp)
                     overload, material = map(sum, zip(*(layer_cost(s) for s in sp)))
                     next_score = (score[0] + overload, score[1] + material,
                                   score[2] + sum(s.idx > last_tower for s in sp), score[3] + 1)
                     node = (choice, prefix)
-                    if end is None or end > last_tower:
+                    if not has_next:
                         rank = (next_score[0], end is None, *next_score[1:])
                         if best is None or rank < best[0]:
                             best = (rank, node)
@@ -1127,7 +1147,9 @@ class LayerJob:
             kind = self.meta[pid][0]
             if kind == "slope_face" and math.isfinite(E):
                 if E > 1e-4:
-                    raise Skip("the purge exceeded the space available before the slope face")
+                    raise Skip("The printer needs more room to purge filament before it prints the outside of the slope",
+                               title="The tower needs more room",
+                               next_step="Turn off slopes in OrcaBricks or try a larger prime tower, then export again.")
                 return E
             px, py = x0 + (x1 - x0) * self.frac, y0 + (y1 - y0) * self.frac
             soft = False
@@ -1522,9 +1544,7 @@ def change_layout(cells, scaffold, bounds, st, rotate, add_bricks):
     return cells, support, rotated, seeded
 
 
-def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil_area, tight=1.0):
-    # Treat the stock tower's purge, fill and brim as the filament budget.
-    budget = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"])
+def choose_brick_count(bricks, specs, by_layer, last_tower, st, fil_area, budget, tower_limit, tight=1.0):
     sample = {}
 
     def key_of(s):
@@ -1563,6 +1583,7 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
         return lo, hi
 
     opts = sorted({o for (a, b) in parse_sizes(st["brick_sizes"]) for o in ((a, b), (b, a))})
+    size_order = 1 if st["prefer_smaller_bricks"] else -1
     ref = next((k for k in sample if k[0] == "socket" and not k[3]), None) or \
         next((k for k in sample if not k[3]), None) or next(iter(sample))
     # Shrink or drop one piece at a time, keeping the same slots across levels.
@@ -1577,7 +1598,7 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
             smaller = [o for o in opts if o[0] <= cur[0] and o[1] <= cur[1] and o[0] * o[1] < cur[0] * cur[1]]
             for o in smaller + [None]:
                 loss = c0 - (piece_caps(o[0], o[1], ref)[0] if o else 0.0)
-                rank = (loss, -(o[0] * o[1] if o else 0), i)
+                rank = (loss, size_order * (o[0] * o[1] if o else 0), i)
                 if best is None or rank < best[0]:
                     best = (rank, i, o)
         state[best[1]] = best[2]
@@ -1649,7 +1670,7 @@ def choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil
 
     def within(counts):
         est, finish = plan_cost(counts)
-        return est <= (budget + finish) * tight
+        return est <= min(budget + finish, tower_limit) * tight
 
     chosen = None
     for n in range(N, 0, -1):
@@ -1739,7 +1760,8 @@ def describe_piece_levels(elements, elem_cells):
 def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=None):
     st = load_settings(raw_settings)
     if not st["enabled"]:
-        raise Skip("disabled in settings")
+        raise Skip("OrcaBricks is turned off for this export",
+                   next_step="Turn on Build bricks from the prime tower in OrcaBricks settings.")
     lines = text.splitlines(keepends=True)
     if MARK in text:
         raise Skip("file was already processed")
@@ -1918,7 +1940,9 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             cur_block = cur_block
 
     if not blocks:
-        raise Skip("no prime tower found in this G-code")
+        raise Skip("OrcaBricks couldn't find a prime tower in this file",
+                   title="Prime tower missing",
+                   next_step="Turn on the prime tower in your slicer. Then slice and export the print again.")
 
     zs = []
     prev = 0.0
@@ -1934,13 +1958,17 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     used = sorted(tools_used) or [0]
     fams = sorted({material_family(ftypes[t]) for t in used if t < len(ftypes)})
     if not st["allow_mixed_materials"] and len(fams) > 1:
-        raise Skip("print mixes filament families that may not bond (" + " + ".join(fams) +
-                   "); tick 'Allow mixed materials' to build bricks anyway")
+        raise Skip("The print uses different types of filament that may not stick together",
+                   title="Mixed filament types",
+                   next_step="Use the same type of filament for each colour, then slice and export again.",
+                   details="Filament types: " + ", ".join(fams))
 
     rot = conf("wipe_tower_rotation_angle", "0") or "0"
     try:
         if abs(float(rot.split(",")[0])) > 1e-3:
-            raise Skip("rotated prime towers are not supported yet (set rotation to 0)")
+            raise Skip("OrcaBricks needs the prime tower to be straight on the build plate",
+                       title="The prime tower is rotated",
+                       next_step="Set the prime tower rotation to 0° in your slicer. Then slice and export again.")
     except ValueError:
         pass
 
@@ -1963,28 +1991,45 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                      if block_moves[i]["de"] > 0 and block_moves[i]["has_xy"] and not block_moves[i]["custom"]
                      and not block_moves[i]["brim"]]
     if not tower_pts:
-        raise Skip("could not find prime tower extrusions")
+        raise Skip("The file marks a prime tower, but OrcaBricks couldn't find the lines that print it",
+                   next_step="Slice the print with the prime tower enabled and export the G-code again.")
     xs = sorted(p[0] for p in tower_pts)
     ys = sorted(p[1] for p in tower_pts)
     g = st["footprint_grow"]
     foot = (xs[0] - g, ys[0] - g, xs[-1] + g, ys[-1] + g)
     fw, fh = foot[2] - foot[0], foot[3] - foot[1]
     sizes = parse_sizes(st["brick_sizes"])
-    cells = pack_bricks(fw + 2 * EDGE, fh + 2 * EDGE, sizes, st["brick_gap"])
+    prefer_smaller = st["prefer_smaller_bricks"]
+    packing = fw + 2 * EDGE, fh + 2 * EDGE, sizes, st["brick_gap"]
+    cells = pack_bricks(*packing, prefer_smaller=prefer_smaller)
     if not cells:
-        raise Skip(f"prime tower footprint {fw:.1f} x {fh:.1f} mm is too small for a "
-                   f"{min(sizes, key=lambda s: s[0]*s[1])[0]}x{min(sizes, key=lambda s: s[0]*s[1])[1]} brick "
-                   "(raise prime tower width or footprint_grow)")
-    px1 = max(x + PITCH * nx for (x, y, nx, ny) in cells)
-    py1 = max(y + PITCH * ny for (x, y, nx, ny) in cells)
-    ox = foot[0] - EDGE + (fw + 2 * EDGE - px1) / 2
-    oy = foot[1] - EDGE + (fh + 2 * EDGE - py1) / 2
-    bricks = [Brick(ox + x, oy + y, nx, ny) for (x, y, nx, ny) in cells]
+        enabled_sizes = ", ".join(f"{nx}×{ny}" for nx, ny in sizes)
+        next_step = "Make the prime tower wider. Then slice and export again."
+        if (1, 1) not in sizes:
+            next_step = "Enable a smaller brick size or make the prime tower wider. Then slice and export again."
+        raise Skip("There isn't enough room for any of the brick sizes you enabled",
+                   title="Prime tower is too small",
+                   next_step=next_step,
+                   details=f"Tower area: {fw:.1f} × {fh:.1f} mm. Enabled brick sizes: {enabled_sizes}.")
+
     brim = st["_brim_n"] * st["line_width"]
-    guard = (min(b.outer[0] for b in bricks) - brim - 1.0, min(b.outer[1] for b in bricks) - brim - 1.0,
-             max(b.outer[2] for b in bricks) + brim + 1.0, max(b.outer[3] for b in bricks) + brim + 1.0)
-    claim = (min(foot[0], guard[0]) - 2.0, min(foot[1], guard[1]) - 2.0,
-             max(foot[2], guard[2]) + 2.0, max(foot[3], guard[3]) + 2.0)
+
+    def place_bricks(layout):
+        px1 = max(x + PITCH * nx for (x, y, nx, ny) in layout)
+        py1 = max(y + PITCH * ny for (x, y, nx, ny) in layout)
+        ox = foot[0] - EDGE + (fw + 2 * EDGE - px1) / 2
+        oy = foot[1] - EDGE + (fh + 2 * EDGE - py1) / 2
+        placed = [Brick(ox + x, oy + y, nx, ny) for (x, y, nx, ny) in layout]
+        bounds = (min(b.outer[0] for b in placed) - brim - 1.0, min(b.outer[1] for b in placed) - brim - 1.0,
+                  max(b.outer[2] for b in placed) + brim + 1.0, max(b.outer[3] for b in placed) + brim + 1.0)
+        return placed, bounds
+
+    bricks, guard = place_bricks(cells)
+    standard_cells = pack_bricks(*packing) if prefer_smaller else cells
+    backup_layout = place_bricks(standard_cells) if standard_cells != cells else None
+    backup_guard = backup_layout[1] if backup_layout else guard
+    claim = (min(foot[0], guard[0], backup_guard[0]) - 2.0, min(foot[1], guard[1], backup_guard[1]) - 2.0,
+             max(foot[2], guard[2], backup_guard[2]) + 2.0, max(foot[3], guard[3], backup_guard[3]) + 2.0)
 
     has_cp = bool(cp_lines)
 
@@ -2043,7 +2088,10 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     stock_layers = {b.layer for b in blocks if b.last_print >= 0}
     for li in range(last_tower + 1):
         if li not in stock_layers:
-            raise Skip(f"the prime tower skips layer {li + 1}; extra trips would be needed to build the brick stack")
+            raise Skip("The prime tower needs to print on each layer to support the bricks above it",
+                       title="The prime tower skips layers",
+                       next_step="Set the prime tower to print on every layer, then slice and export again.",
+                       details=f"First missing tower layer: {li + 1}.")
     by_layer = {}
     for b in blocks:
         by_layer.setdefault(b.layer, []).append(b)
@@ -2068,6 +2116,18 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if group and change_at >= max(group[-1].last_extrusion, group[-1].start):
             late_tool_changes.add(li)
     budget_e = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"])
+    extra_percent = st["extra_filament_percent"]
+    retained_e = 0.0
+    tower_limit = math.inf
+    if extra_percent is not None:
+        # Stock motions we keep also count against the user's tower limit.
+        retained_e = sum(mv["eff"] for mv in block_moves.values()
+                         if mv["has_xy"] and not mv["custom"] and classify(mv) == "keep")
+        tower_limit = budget_e * (1 + extra_percent / 100) - retained_e
+
+    def cap_overrun(total):
+        return max(0.0, total - tower_limit - 1e-6) if extra_percent is not None else 0.0
+
     socket_depth = st["socket_depth"]
     spacer_density = st["spacer_density"]
     interface_density = st["spacer_interface_density"]
@@ -2156,9 +2216,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     def build_plan(schedule, layout=None):
         specs, elements, _ = schedule
         n_el = len(elements)
-        if layout is None:
-            elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st, fil_area)
-        else:
+        if layout is not None:
             elem_cells, scaf_cells = layout
 
         top_e = n_el - 1
@@ -2187,10 +2245,10 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             return "rect", pieces, plan_element(specs, e_layers, pieces, scaf), set()
 
         tight = 1.0
-        for attempt in range(3 if layout is None else 1):
-            if attempt:
-                elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, block_moves, last_tower, st,
-                                                            fil_area, tight)
+        for _ in range(3 if layout is None else 1):
+            if layout is None:
+                elem_cells, scaf_cells = choose_brick_count(bricks, specs, by_layer, last_tower, st, fil_area,
+                                                            budget_e, tower_limit, tight)
             chosen = []
             rounds_above = set()
             # Plan from the top down so round pieces can sit above matching footprints.
@@ -2208,104 +2266,184 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             # Check the actual filament use and try a tighter layout if needed.
             total, extra = material_cost(specs, jobs)
             allowed = budget_e + extra
-            if total <= allowed * 1.01:
+            if total <= allowed * 1.01 and not cap_overrun(total):
                 break
-            tight *= allowed / total
+            tight *= min(allowed, tower_limit) / total
         return jobs, elem_cells, worst, total, allowed, scaf_cells
 
-    planning_limit = len(zs) - 1 if use_stock_finish else max_layer
-    legacy = plan_layers(zs, last_tower, max_layer, st, gap, planning_limit=planning_limit)
-    if not legacy[0]:
-        raise Skip("nothing to plan")
-    selected = legacy
-    alternate = None
-    if st["allow_medium_bricks"]:
-        alternate = plan_layers(zs, last_tower, max_layer, st, gap, height_layer_cost, planning_limit)
-    compare = alternate is not None and alternate[0] and alternate[1] != legacy[1]
-    result = build_plan(legacy)
-    if compare:
-        trial = build_plan(alternate)
-
-        def rank(schedule, plan):
-            _, _, (peak, _), total, _, _ = plan
-            unfinished = not schedule[1][-1]["complete"]
-            excess = max(0.0, total - budget_e)
-            preference = (unfinished, excess) if extend_top else (excess, unfinished)
-            return max(0.0, peak - st["max_hidden_flow"]), *preference, total, peak
-
-        if rank(alternate, trial) < rank(legacy, result):
-            selected, result = alternate, trial
-    if st["solid_spacer_cap"]:
-        rotate_levels = st["alternate_levels"] and any(spec.spacer_cap for spec in selected[0].values())
-        layouts = [(True, False), (True, True), (False, True)] if rotate_levels else [(False, True)]
-        for rotate, add_bricks in layouts:
-            layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
-            if layout is None:
-                continue
-            cells, supports, rotated, seeded = layout
-            if rotate and not rotated:
-                continue
-            trial_schedule = (selected[0], [dict(e) for e in selected[1]], list(selected[2]))
-            trial = build_plan(trial_schedule, (cells, supports))
-            fits_budget = trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
-            # Allow the extra support needed to turn a level. Keep adding 2x2s within budget.
-            rotation_only = rotated and not seeded
-            if trial[2][0] > st["max_hidden_flow"] or not (rotation_only or fits_budget):
-                continue
-            selected, result = trial_schedule, trial
-            occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
-            guard = (min(guard[0], min(r[0] for r in occupied) - brim - 1.0),
-                     min(guard[1], min(r[1] for r in occupied) - brim - 1.0),
-                     max(guard[2], max(r[2] for r in occupied) + brim + 1.0),
-                     max(guard[3], max(r[3] for r in occupied) + brim + 1.0))
-            if rotated:
-                selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
-            if seeded:
-                selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
-            break
-    specs, elements, notes = selected
-    jobs, elem_cells, worst, total, allowed, scaf_cells = result
-    decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
-    if st["solid_spacer_cap"] and worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
-        e_layers = [[] for _ in elements]
-        for li in sorted(specs):
-            e_layers[specs[li].elem].append(li)
-        capped = {specs[li].elem for li, (paths, _) in jobs.items() if any(p.kind == "spacer_cap" for p in paths)}
-        levels = [i for i, cells in enumerate(elem_cells)
-                  if not cells and elements[i]["complete"] and i in decked
-                  and i in capped and (i == 0 or i - 1 in capped)]
-        sizes = sorted({size for a, b in parse_sizes(st["brick_sizes"]) for size in ((a, b), (b, a))},
-                       key=lambda size: (size[0] * size[1], size))
-        min_span = 0.6 + 0.65 * st["line_width"]
-        extra_limit = st["scaffold_brick_extra_g"] / to_g
-        original_total = total
-        replaced = []
-        # Start with the shorter tiers so the allowance can recover more bricks.
-        for i in sorted(levels, key=lambda i: (len(e_layers[i]), i)):
-            support = scaf_cells[i]
-            old_cost, old_extra = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
-            for brick in scaffold_brick_candidates(support, sizes, min_span):
-                remaining = uncovered_support([brick], support, min_span)
-                trial_jobs, (peak, _) = plan_element(specs, e_layers[i], [brick], remaining)
-                if peak > st["max_hidden_flow"]:
+    def refine_plan(selected, result):
+        plan_guard = guard
+        if st["solid_spacer_cap"]:
+            rotate_levels = st["alternate_levels"] and any(spec.spacer_cap for spec in selected[0].values())
+            layouts = [(True, False)] if rotate_levels else []
+            if not prefer_smaller:
+                if rotate_levels:
+                    layouts.append((True, True))
+                layouts.append((False, True))
+            for rotate, add_bricks in layouts:
+                layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
+                if layout is None:
                     continue
-                new_cost, new_extra = material_cost(specs, trial_jobs)
-                trial_total = total + new_cost - old_cost
-                trial_allowed = allowed + new_extra - old_extra
-                if trial_total > max(original_total, trial_allowed * 1.01) + extra_limit + 1e-6:
+                cells, supports, rotated, seeded = layout
+                if rotate and not rotated:
+                    continue
+                trial_schedule = (selected[0], [dict(e) for e in selected[1]], list(selected[2]))
+                trial = build_plan(trial_schedule, (cells, supports))
+                if extra_percent is None:
+                    # Auto allows extra support for rotation on its own.
+                    fits_budget = (rotated and not seeded) or trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
+                else:
+                    fits_budget = not cap_overrun(trial[3])
+                if trial[2][0] > st["max_hidden_flow"] or not fits_budget:
+                    continue
+                selected, result = trial_schedule, trial
+                occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
+                plan_guard = (min(guard[0], min(r[0] for r in occupied) - brim - 1.0),
+                              min(guard[1], min(r[1] for r in occupied) - brim - 1.0),
+                              max(guard[2], max(r[2] for r in occupied) + brim + 1.0),
+                              max(guard[3], max(r[3] for r in occupied) + brim + 1.0))
+                if rotated:
+                    selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
+                if seeded:
+                    selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
+                break
+        specs, elements, notes = selected
+        jobs, elem_cells, worst, total, allowed, scaf_cells = result
+        if st["solid_spacer_cap"] and worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
+            decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
+            e_layers = [[] for _ in elements]
+            for li in sorted(specs):
+                e_layers[specs[li].elem].append(li)
+            capped = {specs[li].elem for li, (paths, _) in jobs.items() if any(p.kind == "spacer_cap" for p in paths)}
+            levels = [i for i, cells in enumerate(elem_cells)
+                      if not cells and elements[i]["complete"] and i in decked
+                      and i in capped and (i == 0 or i - 1 in capped)]
+            size_order = 1 if prefer_smaller else -1
+            sizes = sorted({size for a, b in parse_sizes(st["brick_sizes"]) for size in ((a, b), (b, a))},
+                           key=lambda size: (size_order * size[0] * size[1], size))
+            min_span = 0.6 + 0.65 * st["line_width"]
+            extra_limit = st["scaffold_brick_extra_g"] / to_g
+            original_total = total
+            replaced = []
+            # Start with the shorter tiers so the allowance can recover more bricks.
+            for i in sorted(levels, key=lambda i: (len(e_layers[i]), i)):
+                support = scaf_cells[i]
+                old_cost, old_extra = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
+                best = None
+                for brick in scaffold_brick_candidates(support, sizes, min_span):
+                    area_rank = size_order * brick.nx * brick.ny
+                    # Once a size works, only compare shapes and positions with the same area.
+                    if best is not None and area_rank > best[0][0]:
+                        break
+                    remaining = uncovered_support([brick], support, min_span)
+                    trial_jobs, (peak, _) = plan_element(specs, e_layers[i], [brick], remaining)
+                    if peak > st["max_hidden_flow"]:
+                        continue
+                    new_cost, new_extra = material_cost(specs, trial_jobs)
+                    trial_total = total + new_cost - old_cost
+                    trial_allowed = allowed + new_extra - old_extra
+                    if extra_percent is None:
+                        fits_budget = trial_total <= max(original_total, trial_allowed * 1.01) + extra_limit + 1e-6
+                    else:
+                        fits_budget = not cap_overrun(trial_total)
+                    if not fits_budget:
+                        continue
+                    rank = (area_rank, trial_total, peak)
+                    if best is None or rank < best[0]:
+                        best = rank, brick, remaining, trial_jobs, trial_total, trial_allowed
+                if best is None:
                     continue
                 # The footprint already has support underneath, so only redo this level.
+                _, brick, remaining, trial_jobs, total, allowed = best
                 jobs.update(trial_jobs)
                 elem_cells[i], scaf_cells[i] = [brick], remaining
                 elements[i].update(theme="rect", pieces=1)
-                total, allowed = trial_total, trial_allowed
                 replaced.append(i + 1)
-                break
-        if replaced:
-            worst = max(((k, li) for li, (_, k) in jobs.items()), key=lambda item: item[0])
-            notes.append("used scaffold space for bricks on levels " + ", ".join(map(str, sorted(replaced))))
+            if replaced:
+                worst = max(((k, li) for li, (_, k) in jobs.items()), key=lambda item: item[0])
+                notes.append("used scaffold space for bricks on levels " + ", ".join(map(str, sorted(replaced))))
+        return selected, (jobs, elem_cells, worst, total, allowed, scaf_cells), plan_guard
+
+    def constraint_rank(plan):
+        return max(0.0, plan[2][0] - st["max_hidden_flow"]), cap_overrun(plan[3])
+
+    def material_rank(schedule, plan):
+        _, _, (peak, _), total, _, _ = plan
+        unfinished = not schedule[1][-1]["complete"]
+        excess = max(0.0, total + retained_e - budget_e)
+        preference = (unfinished, excess) if extend_top else (excess, unfinished)
+        return *constraint_rank(plan), *preference, total, peak
+
+    def waste_rank(schedule, plan):
+        specs, elements, _ = schedule
+        jobs, _, _, total, _, _ = plan
+        scrap_kinds = {"scaffold", "spacer", "spacer_cap", "brim"}
+        scrap = 0.0
+        for li, (paths, k) in jobs.items():
+            if elements[specs[li].elem]["complete"]:
+                paths = [path for path in paths if path.kind in scrap_kinds]
+            scrap += cap_of(paths, k)
+        # Extra filament should buy at least as much reduction in throwaway material.
+        cost = max(0.0, total + retained_e - budget_e) + scrap
+        unfinished = not elements[-1]["complete"]
+        preference = (unfinished, cost) if extend_top else (cost, unfinished)
+        return *constraint_rank(plan), *preference, total
+
+    def select_plan(end_layer, planning_limit, settings):
+        selected = plan_layers(zs, last_tower, end_layer, settings, gap, planning_limit=planning_limit)
+        if not selected[0]:
+            raise Skip("OrcaBricks couldn't find enough layers to make a brick stack")
+        alternate = None
+        if st["allow_medium_bricks"]:
+            alternate = plan_layers(zs, last_tower, end_layer, settings, gap, height_layer_cost, planning_limit)
+        compare = alternate is not None and alternate[0] and alternate[1] != selected[1]
+        result = build_plan(selected)
+        if compare:
+            trial = build_plan(alternate)
+            if material_rank(alternate, trial) < material_rank(selected, result):
+                selected, result = alternate, trial
+
+        selected, result, selected_guard = refine_plan(selected, result)
+        # Give full and medium bricks another look when the planner stacks several plates.
+        plates = sum(e["kind"] == "plate" for e in selected[1][:-1])
+        if st["allow_medium_bricks"] and (plates > 1 or (plates and cap_overrun(result[3]))):
+            taller = plan_layers(zs, last_tower, end_layer, settings, gap, height_layer_cost, planning_limit,
+                                 plates_between_levels=False)
+            if taller[0]:
+                trial_schedule, trial, trial_guard = refine_plan(taller, build_plan(taller))
+                if waste_rank(trial_schedule, trial) < waste_rank(selected, result):
+                    selected, result, selected_guard = trial_schedule, trial, trial_guard
+        return selected, result, selected_guard
+
+    planning_limit = len(zs) - 1 if use_stock_finish else max_layer
+
+    def plan_with_cutoff():
+        selected, result, selected_guard = select_plan(max_layer, planning_limit, st)
+        if extra_percent is not None and any(constraint_rank(result)) and planning_limit > last_tower:
+            # Try using only stock purge layers before giving up on the cap.
+            trial_schedule, trial, trial_guard = select_plan(last_tower, last_tower, st | {"_stop_at_last_purge": True})
+            if waste_rank(trial_schedule, trial) < waste_rank(selected, result):
+                selected, result, selected_guard = trial_schedule, trial, trial_guard
+                selected[2].append("used only stock purge layers to fit the selected limits")
+        return selected, result, selected_guard
+
+    selected, result, selected_guard = plan_with_cutoff()
+    if backup_layout and any(constraint_rank(result)):
+        # A larger layout can work when the preferred sizes reach a print limit.
+        bricks, guard = backup_layout
+        capacities.clear()
+        trial_schedule, trial, trial_guard = plan_with_cutoff()
+        if constraint_rank(trial) < constraint_rank(result):
+            selected, result, selected_guard = trial_schedule, trial, trial_guard
+            selected[2].append("used a larger starting layout to fit the selected limits")
+    guard = selected_guard
+    specs, elements, notes = selected
+    jobs, elem_cells, worst, total, allowed, scaf_cells = result
+    decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
     if any(spec.region == "studs" and spec.elem not in decked and elem_cells[spec.elem] for spec in specs.values()):
-        raise Skip("the socket depth and deck thickness leave no printable deck at this layer height")
+        raise Skip("These settings leave no printable top underneath the studs",
+                   title="The brick top would be too thin",
+                   next_step="Try a smaller socket depth or a finer print layer height.")
 
     def purge_layer_report(li, capacity):
         spec = specs[li]
@@ -2330,14 +2468,25 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     if worst[0] > st["max_hidden_flow"]:
         li = worst[1]
         if li not in jobs:
-            raise Skip("Max flow on hidden lines must be at least 100%")
+            raise Skip("Max flow on hidden lines is set too low",
+                       next_step="Set Max flow on hidden lines to at least 1.0 in OrcaBricks settings.")
         capacity = cap_of(jobs[li][0], st["max_hidden_flow"])
-        raise Skip(f"The layer at {purge_layer_report(li, capacity)} Make the prime tower bigger (wider tower, or a larger purge-line "
-                   "spacing such as 'wipe_tower_extra_spacing'), lower flush volumes, or raise 'Max flow on hidden lines'")
+        raise Skip("On one layer, the printer needs to purge more filament than the bricks can hold",
+                   title="The prime tower needs more room",
+                   next_step="Try a larger prime tower, then slice and export again.",
+                   details=purge_layer_report(li, capacity))
+    if cap_overrun(total):
+        raise Skip("The bricks would use more filament than your Extra filament setting allows",
+                   title="Extra filament limit is too low",
+                   next_step="Raise Extra filament or set it to Auto, then export again.",
+                   details=f"Tested brick tower: {(total + retained_e) * to_g:.2f} g. "
+                           f"Limit ({extra_percent}% extra): {(tower_limit + retained_e) * to_g:.2f} g. "
+                           f"Stock prime tower: {budget_e * to_g:.2f} g.")
 
     unmapped = [b.layer for b in blocks if b.e_in > 0 and b.layer not in specs]
     if unmapped:
-        raise Skip(f"tower layers {unmapped[:5]} fall outside the brick plan")
+        raise Skip("OrcaBricks couldn't build a stack that covers all the layers where the printer needs the tower",
+                   details=f"Tower layers outside the brick plan: {unmapped[:5]}.")
 
     last_block_of_layer = {}
     for b in blocks:
@@ -2630,7 +2779,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     final = guard_pass(out, guard, st)
 
     brick_desc, elem_desc = _describe(max(elem_cells, key=len), elements)
-    tower_g = sum(mv["eff"] for mv in block_moves.values() if mv["has_xy"] and not mv["custom"]) * to_g
+    tower_g = budget_e * to_g
     total_e = finish_e = 0.0
     limiting = (0.0, None, 0.0)
     limit_k = st["max_hidden_flow"]
@@ -2651,7 +2800,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             utilization = need / available if available > 0 else float("inf")
             if utilization > limiting[0]:
                 limiting = (utilization, li, available)
-    brick_g, finish_g = total_e * to_g, finish_e * to_g
+    brick_g, finish_g = (total_e + retained_e) * to_g, finish_e * to_g
     capped_joints = sum(any(p.kind == "spacer_cap" for p in paths) for paths, _ in jobs.values())
     cap_report = (f"Solid spacer cap at {capped_joints} {'joint' if capped_joints == 1 else 'joints'}."
                   if capped_joints else "")
@@ -2735,10 +2884,54 @@ def build_preview(levels, overview, piece_totals):
         row_class = ' class="scaffold"' if pieces == ["Scaffold only"] else ""
         rows.append(f'<tr{row_class}><th scope="row">Level {level}</th><td><ul>{items}</ul></td></tr>')
 
+    return preview_page("Brick tower", f"""
+<ul class="overview" aria-label="Tower summary">{overview_items}</ul>
+{totals}
+<table>
+<caption>Tower levels <span>Top to bottom</span></caption>
+<tbody>{''.join(rows)}</tbody>
+</table>""")
+
+
+def attempt_report(title, reason, source, *, next_step="", details=""):
+    reason = reason.strip()
+    reason = reason[:1].upper() + reason[1:]
+    if not reason.endswith((".", "!", "?")):
+        reason += "."
+    kept = "The input G-code was left unchanged."
+    advice = f'<section><h2>What to try</h2><p>{escape(next_step)}</p></section>' if next_step else ""
+    technical = f'<details><summary>Technical details</summary><p>{escape(details)}</p></details>' if details else ""
+    content = f"""
+<p class="source">{escape(os.path.basename(source))}</p>
+<p>{escape(reason)}</p>
+{advice}
+<p>{kept}</p>
+{technical}"""
+    return {"short": f"{title}. {reason} {kept}", "preview_html": preview_page(title, content)}
+
+
+def error_report(error, source):
+    reason = "Something went wrong while OrcaBricks was preparing the brick tower"
+    next_step = ""
+    if isinstance(error, json.JSONDecodeError):
+        reason = "OrcaBricks couldn't read the settings file"
+        next_step = "Check the settings file for a missing comma, bracket, or quote."
+    elif isinstance(error, FileNotFoundError):
+        reason = "OrcaBricks couldn't find a file or folder it needs"
+        next_step = "Check the paths in your post-processing command."
+    elif isinstance(error, PermissionError):
+        reason = "OrcaBricks couldn't access a file or folder it needs"
+        next_step = "Check that the files and output folder are readable and writable."
+    return attempt_report("Brick tower failed", reason, source, next_step=next_step,
+                          details=f"{type(error).__name__}: {error}")
+
+
+def preview_page(title, content):
+    title = escape(title)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Brick tower</title>
+<title>{title}</title>
 <style>
 :root{{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636d;--line:#d8dee4}}
 @media (prefers-color-scheme:dark){{
@@ -2760,15 +2953,15 @@ th,td{{border-top:1px solid var(--line);padding:8px 0;vertical-align:top}}
 th{{width:1%;padding-inline-end:20px;white-space:nowrap;font-weight:600}}
 td li+li{{margin-top:2px}}
 .scaffold td{{color:var(--muted)}}
+.source{{color:var(--muted)}}
+p{{overflow-wrap:anywhere}}
+details{{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}}
+summary{{cursor:pointer}}
+details p{{white-space:pre-wrap;color:var(--muted)}}
 </style></head>
 <body><main>
-<h1>Brick tower</h1>
-<ul class="overview" aria-label="Tower summary">{overview_items}</ul>
-{totals}
-<table>
-<caption>Tower levels <span>Top to bottom</span></caption>
-<tbody>{''.join(rows)}</tbody>
-</table>
+<h1>{title}</h1>
+{content}
 </main></body></html>"""
 
 
@@ -2887,6 +3080,10 @@ body{font:13px system-ui,sans-serif;margin:18px;color:var(--fg);background:var(-
 h1{margin:0 0 12px;font-size:18px}
 h3{margin:18px 0 4px;font-size:13px}p.hint{margin:0 0 8px;color:var(--muted)}
 .row{display:flex;gap:8px;align-items:center;margin:6px 0}.sub{color:var(--muted);margin:0 0 6px 26px}
+.filament-limit{max-width:360px;margin-top:12px}
+.filament-limit .row{justify-content:space-between;font-weight:600}
+.filament-limit input{display:block;width:100%;margin:0 0 4px;accent-color:var(--on)}
+.filament-limit output{font-variant-numeric:tabular-nums}
 .piece-options{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;margin-top:18px}
 .piece-options h3{margin-top:0}
 .piece-list,.size-list{border-top:1px solid var(--line)}
@@ -2953,10 +3150,17 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 <ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
 
 <h3>Tower layout</h3>
+<label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
+<p class="sub" id="size-order-hint">Favour smaller pieces when layouts cover the same space, and try smaller sizes first when replacing scaffold.</p>
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
 <p class="sub">Requires a solid spacer cap. Rotating can use more filament for support.</p>
+<div class="filament-limit">
+  <div class="row"><label for="extra_filament_percent">Extra filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
+  <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
+  <p class="hint" id="extra-filament-hint">Maximum extra for the whole tower, as a percentage of the stock tower. Auto uses the default planning rules.</p>
+</div>
 
 <div class="piece-options">
 <div>
@@ -3060,7 +3264,6 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
     <div class="tuning-grid">
       <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
       <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
-      <label class="tuning-field">Extra filament to replace scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>Allowance for the whole tower. Set 0 to use the existing budget.</small></label>
       <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
     </div>
   </details>
@@ -3113,6 +3316,8 @@ const save = document.getElementById('save');
 const status = document.getElementById('s');
 const scopeNote = document.getElementById('settings-scope');
 const box = document.getElementById('sizes');
+const extraFilament = document.getElementById('extra_filament_percent');
+const extraFilamentValue = document.getElementById('extra-filament-value');
 let saved = {};
 let savedSizes = [];
 let loaded = false;
@@ -3170,6 +3375,14 @@ function validNumber(input) {
     && (input.step !== '1' || !validity.stepMismatch);
 }
 
+function showExtraFilament() {
+  const value = extraFilament.valueAsNumber;
+  const text = value < 0 ? 'Auto' : `${value}%`;
+  extraFilamentValue.value = text;
+  extraFilament.setAttribute('aria-valuetext', text);
+}
+extraFilament.addEventListener('input', showExtraFilament);
+
 function fill(config) {
   saved = config;
   const hasLegacyFinish = Object.hasOwn(config, 'finish_last_brick') || Object.hasOwn(config, 'extra_finish_visits');
@@ -3180,7 +3393,11 @@ function fill(config) {
       : key === 'finish_top_block' && hasLegacyFinish
         ? legacyFinishEnabled(config) && settingEnabled(config.extra_finish_visits)
         : D[key];
-    if (el.type === 'checkbox') {
+    if (el === extraFilament) {
+      const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
+      el.value = Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : -1;
+      showExtraFilament();
+    } else if (el.type === 'checkbox') {
       el.checked = settingEnabled(value);
     } else {
       el.value = value;
@@ -3197,7 +3414,8 @@ function read() {
   for (const key of ids) {
     const el = document.getElementById(key);
     if (!el) continue;
-    if (el.type === 'checkbox') config[key] = el.checked;
+    if (el === extraFilament) config[key] = el.valueAsNumber < 0 ? null : el.valueAsNumber;
+    else if (el.type === 'checkbox') config[key] = el.checked;
     else if (el.type === 'number') config[key] = el.valueAsNumber;
     else config[key] = el.value;
   }
@@ -3303,30 +3521,47 @@ save.addEventListener('click', () => {
 </script></body></html>"""
 
 
-def _run_on_file(path: str, raw_cfg: dict | None, config_lookup=None):
+def _write_atomic(path, text, *, errors="surrogateescape"):
+    tmp = None
+    try:
+        directory = os.path.dirname(os.path.abspath(path))
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".orcabricks-", suffix=".tmp", mode="w",
+                                         encoding="utf-8", errors=errors, newline="", delete=False) as f:
+            tmp = f.name
+            f.write(text)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
+
+
+def _run_on_file(path: str, raw_cfg: dict | None, config_lookup=None, *, output_path=None, display_name=None):
     with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
         text = f.read()
     try:
         new_text, msg, info = process_gcode(text, raw_cfg, config_lookup)
     except Skip as e:
-        if MARK in text:
-            m = "Brick tower: this G-code already contains the brick tower."
-            return True, m, {"short": m, "preview_html": ""}
-        m = f"Brick tower NOT built: {e}. The normal prime tower was kept."
-        return False, m, {"short": m, "preview_html": ""}
+        already_processed = MARK in text
+        source = display_name or path
+        if already_processed:
+            info = attempt_report("Brick tower already present", "This file was already processed by OrcaBricks", source)
+            return True, info["short"], info
+        info = attempt_report(e.title, str(e), source, next_step=e.next_step, details=e.details)
+        msg = info["short"] if e.title == "Brick tower skipped" else "Brick tower skipped. " + info["short"]
+        return False, msg, info
     # Replace the export once the full rewrite is ready.
-    tmp = path + ".bricktmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write(new_text)
-    os.replace(tmp, path)
+    _write_atomic(output_path or path, new_text)
     return True, msg, info
 
 
-def _notify(built: bool, text: str, html: str):
+def _notify(built: bool, info: dict):
+    text, html = info["short"], info["preview_html"]
     try:
         ui = orca.host.ui
         L = ui.NotificationLevel
-        if built and html:
+        level = L.RegularNotificationLevel if built else L.WarningNotificationLevel
+        if html:
             def show():
                 try:
                     try:
@@ -3336,9 +3571,10 @@ def _notify(built: bool, text: str, html: str):
                 except Exception:
                     pass
                 return True
-            ui.push_notification(L.RegularNotificationLevel, text, hyper_text="Show bricks", on_click=show)
+            action = "Show bricks" if info.get("preview_levels") else "Show details"
+            ui.push_notification(level, text, hyper_text=action, on_click=show)
         else:
-            ui.push_notification(L.RegularNotificationLevel if built else L.WarningNotificationLevel, text)
+            ui.push_notification(level, text)
         print("[Brick Prime Tower] notification shown: " + text, file=sys.stderr)
     except Exception as e:
         print(f"[Brick Prime Tower] could not show notification: {e!r}", file=sys.stderr)
@@ -3378,23 +3614,32 @@ if orca is not None:
             if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
                 return orca.ExecutionResult.success()
             lookup = getattr(ctx, "config_value", None)
+            filename = os.path.basename(getattr(ctx, "output_name", "") or "")
             try:
-                built, msg, info = _run_on_file(ctx.gcode_path, self._config(), lookup)
+                built, msg, info = _run_on_file(ctx.gcode_path, self._config(), lookup, display_name=filename)
             except Exception as e:
                 built = False
-                msg = f"Brick tower NOT built (internal error: {e!r}). The normal prime tower was kept."
-                info = {"short": msg, "preview_html": ""}
+                info = error_report(e, filename or ctx.gcode_path)
+                msg = info["short"]
             levels = info.get("preview_levels")
             if built and levels:
-                filename = os.path.basename(getattr(ctx, "output_name", "") or "")
                 _last_brick_preview = (filename, levels)
-            _notify(built, info["short"], info["preview_html"])
+            _notify(built, info)
             return orca.ExecutionResult.success(msg)
 
     @orca.plugin
     class BrickPrimeTowerPlugin(orca.base):
         def register_capabilities(self):
             orca.register_capability(BrickPrimeTower)
+
+
+def _same_file(a, b):
+    if os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def main(argv=None):
@@ -3404,33 +3649,34 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="write here instead of editing in place")
     ap.add_argument("--config", help="JSON file with settings")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override one setting")
-    ap.add_argument("--preview", metavar="HTML", help="also write the brick preview page here")
+    ap.add_argument("--preview", metavar="HTML", help="write a brick preview or failure report here")
     a = ap.parse_args(argv)
-    raw = {}
-    if a.config:
-        with open(a.config, encoding="utf-8") as f:
-            raw.update(json.load(f))
-    for kv in a.set:
-        k, _, v = kv.partition("=")
-        raw[k.strip()] = v.strip()
-    if a.output:
-        with open(a.gcode, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
-            text = f.read()
-        try:
-            new_text, msg, info = process_gcode(text, raw)
-        except Skip as e:
-            print(f"Brick tower skipped: {e}")
-            return 0
-        with open(a.output, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-            f.write(new_text)
-        print(msg)
+    if a.preview and any(_same_file(a.preview, path) for path in (a.gcode, a.output, a.config) if path):
+        ap.error("--preview needs a separate path from the G-code and settings files")
+
+    status = 0
+    try:
+        raw = {}
+        if a.config:
+            with open(a.config, encoding="utf-8") as f:
+                raw.update(json.load(f))
+        for kv in a.set:
+            k, _, v = kv.partition("=")
+            raw[k.strip()] = v.strip()
+        _, msg, info = _run_on_file(a.gcode, raw, output_path=a.output)
+    except Exception as e:
+        status = 1
+        info = error_report(e, a.gcode)
+        print(info["short"], file=sys.stderr)
     else:
-        _, msg, info = _run_on_file(a.gcode, raw)
         print(msg)
-    if a.preview and info.get("preview_html"):
-        with open(a.preview, "w", encoding="utf-8") as f:
-            f.write(info["preview_html"])
-    return 0
+    if a.preview:
+        try:
+            _write_atomic(a.preview, info["preview_html"], errors="replace")
+        except OSError as e:
+            print(f"Could not write the OrcaBricks HTML report: {e}", file=sys.stderr)
+            return 1
+    return status
 
 
 if __name__ == "__main__" and orca is None:
