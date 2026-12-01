@@ -13,7 +13,7 @@ Install [Python 3.12 or newer](https://www.python.org/downloads/) and save [Orca
 
 To find the full Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux.
 
-Bambu Studio supplies the G-code path. Open the HTML file written by `--preview` to see the pieces, or the reason OrcaBricks kept the original G-code.
+A HTML file written by `--preview` to see the pieces, or the reason if failed.
 
 ## Change settings
 
