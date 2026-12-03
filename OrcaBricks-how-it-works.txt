@@ -1,0 +1,294 @@
+OrcaBricks 0.6.12
+How the script works
+
+The reference implementation is OrcaBricks_any.py in Xalies/OrcaBricks.
+This handoff describes OrcaBricks checkout 078c017. The code for release 0.6.12
+was committed in 0b4c1cf. Symbol names are more useful than line numbers when
+following this guide in a different revision. Use the source alongside this
+file when explaining, breaking down or modifying the script.
+
+1. What it does
+
+OrcaBricks takes the existing prime tower of a multicolour FFF print and
+replaces its printable portions with a stack of bricks, plates, tiles and
+the support needed to print them. The printer still has to complete every
+required purge and change tools on the original schedule. The pieces are
+secondary. If the script cannot find a suitable stack, it keeps the original
+export. The colour mix follows the original extrusion order. Fit, finish and
+release quality can vary with the printer and layer schedule.
+
+The current implementation is one Python 3.12+ file with no third-party
+dependencies. It works on a G-code export as a standalone command or as an
+OrcaSlicer slicing-pipeline plugin at psGCodePostProcess. In the plugin, this
+happens after slicing, during export or send. There is one tower region and
+one active path queue per slicer layer. Separate towers per material, saving
+purge from an AMS chute, and workshop shims are outside the current design.
+
+  Stock G-code + settings
+    -> read tower visits and measure required purge
+    -> plan piece heights, footprints and support
+    -> generate paths and check capacity and budget
+    -> split those paths across the original visits
+    -> return the rewritten export and preview, or keep the export and explain why
+
+2. Start reading here
+
+  OrcaBricks_any.py
+    DEFAULTS, TUNING_LIMITS, load_settings, parse_sizes
+        Normalise the user settings, including legacy top-finish settings.
+    process_gcode
+        The full transformation. Its nested functions contain the scheduling,
+        material accounting, plan comparison, and rewrite stages.
+    Cmd, parse_cmd, Tracker, Block
+        Read the export, keep printer state, and identify stock tower visits.
+    Brick, LayerSpec, Path
+        Describe a piece footprint, a print layer's job, and a physical
+        extrusion path. This is procedural toolpath generation.
+    pack_bricks, plan_layers, choose_brick_count, layer_paths
+        The main geometry and planning functions to study for a native port.
+    LayerJob, order_paths, Emitter, guard_pass
+        Execute a tower plan in the original export's order and preserve the
+        machine state at the boundaries.
+    _run_on_file, main, BrickPrimeTower.execute
+        File handling, standalone entry point, and Orca plugin entry point.
+    describe_piece_levels, build_preview, attempt_report, error_report
+        Successful previews and failure reasons. A native UI could consume
+        the same information as structured results.
+  OrcaBricks-settings.json
+        The full standalone settings template. Values match DEFAULTS.
+  README.md and README-others.md
+        User setup, CLI examples, and expected behaviour.
+
+3. Read the stock job and find the required purge
+
+process_gcode(text, raw_settings=None, config_lookup=None) returns rewritten
+text, a diagnostic string, and an info dict with a short summary, preview
+levels and HTML. A Skip carries an explanation if conversion is unavailable.
+
+The parser reads layer markers, layer Z and thickness, feature tags for prime
+or wipe towers, optional tower/brim boundary tags, and tool-change comments.
+It reads stock settings from exported config comments, with the host lookup
+as a fallback. Tracker follows XYZ and E modes, G92, travel and extrusion,
+tool selection, and retraction state. It subtracts unretraction from the
+amount treated as newly deposited filament. Tracking retraction separately
+matters when computing how much a purge move actually deposits.
+
+One Block represents one original tower visit. The classifier distinguishes
+the purge that must be preserved from stock filler, brim, retractions and
+commands that stay in the output. With explicit CP tool-change markers, the
+marked deposition is treated as the required purge. Without them, the
+classifier treats matching non-brim tower deposition conservatively as purge.
+Marked custom machine commands, including profile-specific AMS handling,
+remain in the stream. The script records effective purge per visit and sums
+it by layer for capacity planning. Several visits on the same layer must
+still happen in their original order.
+
+The planner measures an axis-aligned tower footprint from actual tower
+extrusions. It excludes stock brim and custom movements from this measurement.
+It uses the stock print layer sequence and expects a printable tower visit
+on each layer through the last required purge. Sparse-layer towers that leave
+a gap in this sequence and rotated towers can be rejected. The mixed-material
+gate detects filament families from available metadata and defaults to keeping
+the stock tower when the families differ. Enabling Allow mixed materials
+bypasses that check.
+
+The minimum purge and the stock tower budget are two different quantities.
+Effective required extrusion is a constraint at every
+tool change and layer. The stock budget also counts eligible stock filler
+and brim. Filament available on a later layer cannot satisfy an earlier purge.
+
+4. Build and compare plans
+
+pack_bricks tries allowed stud-grid sizes in both orientations
+and recursively fills some leftover rectangles. It ranks layouts by total
+studs covered, then by fewer pieces by default. Prefer smaller bricks favours
+more pieces for equal coverage. The default offered sizes are 2x4, 2x3, 2x2,
+1x4, 1x3, 1x2 and 1x1. Brick dimensions and gaps are measured in millimetres.
+The stud pitch is 8 mm and EDGE is 0.1 mm per side.
+
+One tower level contains one or more pieces of the same
+height and spans many actual print layers. plan_layers simulates brick body,
+socket, top deck, studs and breakaway phases. The normal body heights are
+9.6 mm for a brick, 6.4 mm for a medium brick, and 3.2 mm for a plate, before
+adding the studs. Tiles have a flat top and are a top-level option. There is
+a simple height schedule and a bounded alternative search using estimated
+purge capacity and material cost. The planner ranks tested candidates, so
+there can be viable layouts outside its search.
+
+choose_brick_count builds candidates by shrinking or removing
+pieces from the starting layout while keeping consistent slots. It estimates
+capacity on representative layer types and sizes each level for its purge.
+Scaffold fills regions needed to support wider pieces above. Low-purge
+levels can become scaffold only. build_plan and plan_element generate actual
+paths and test their capacity, which can differ from an estimate.
+
+With a solid spacer cap enabled, the planner can rotate alternate
+occupied levels and recompute support. It can try replacing part of eligible
+scaffold-only levels with a printable brick, subject to support, purge and
+material checks. Recovery checks the largest fitting sizes by default and
+the smallest fitting sizes in smaller-piece mode. The planner also compares
+a taller layout if the result stacks several plates. Its waste comparison
+uses excess filament plus discarded material as the cost, and counts
+scaffold, breakaway, brim and unfinished pieces as discard. The smaller
+starting layout can fall back to the regular packing when it fails a limit.
+
+Finish the top block is enabled by default. It can use
+suitable existing visits or add visits on suitable later model layers. Those
+visits require a safe place to enter and return in the existing export. The
+planner can shorten the top when it cannot complete the piece in the usable
+layer range or within the budget. Finishing adds height. The original tower
+footprint and earlier purge requirements still govern the rest of the stack.
+The Finish the top block toggle controls new visits. The script can still
+make use of suitable stock tower visits after the last required purge.
+
+5. Geometry, extrusion and material limits
+
+A Path is an ordered XY polyline with its own nozzle Z, line width, layer
+thickness, role and group. layer_paths emits walls, clipped infill, socket
+paths, top deck, studs, scaffold, brim, and breakaway paths directly. A
+single slicer layer can contain both piece and spacer paths at different
+physical Z values. The source print-layer index controls when a path runs.
+The path's Z controls where the nozzle actually deposits it.
+
+Rectangular pieces use individual stud sockets underneath and filled regions
+above the sockets. Wider bricks retain voids inside internal tubes, and narrow
+multi-stud bricks use pins. Those features came from the old Solid geometry.
+Upper socket entrances use supported straight paths and short socket roof
+bridges. Breakaway grids leave clearance around studs and can have a solid cap
+to carry the next piece. Scaffold has side clearance so it can separate from
+the pieces. Related code includes ring_paths, clipped_lines, socket_entry_paths,
+spacer_cross_ties, _round_piece, and scaffold_with_clearance.
+
+Defaults in 0.6.12 include 0.45 mm line width, 4.8 mm stud diameter, 1.7 mm
+stud height, 2.3 mm socket depth, and a 0.25 mm breakaway gap. The scheduler
+caps the gap at 1.5 times the smallest print-layer thickness through the last
+purge. Slopes are a top-level option, and round pieces are tried on eligible
+upper levels. See choose_shape inside process_gcode for their support and
+purge checks.
+
+For a line width w greater than layer thickness t, bead_area estimates path
+volume using a rounded rectangle cross section.
+
+  area = t * (w - t) + pi * t^2 / 4
+  segment volume = XY segment length * area
+
+It uses a circular area when w <= t. The script converts volume (mm^3) to
+filament length (mm of filament) using the filament cross section for E-unit
+accounting and converts to grams for the preview. Keep volume, filament
+length and mass separate when comparing capacity or usage. The current code
+uses the first configured diameter and density for that accounting.
+
+On each layer plan_element first tries to fit the purge by adjusting available
+spacer density. If required purge exceeds nominal capacity, it can increase
+flow in selected internal paths only. INTERNAL_KINDS currently includes fill,
+socket, socket_entry_fill, spacer and scaffold. If N is required filament,
+C is nominal capacity, and I is nominal capacity on adjustable internal paths,
+the multiplier is k = 1 + (N - C) / I when N > C and I > 0. The default
+max_hidden_flow is 1.5. This is a local flow multiplier for handling required
+purge. A nominally printable path that receives less purge gets topped up at
+the final visit for that layer. Some outer slope faces are deferred until
+after purge if earlier paths have sufficient capacity.
+
+Extra filament is a separate whole-tower setting. Auto uses the stock tower
+as a soft material target and has allowances for socket work, finishing and
+scaffold recovery. A numeric 0-100% is an explicit cap against the stock
+tower budget. It includes scaffold, spacers and finishing. Retained stock
+extrusion also counts against the cap. The script retries some cheaper
+layouts and tower schedules and reports a skip when they fail the constraints.
+The exact comparison functions are material_cost, material_rank, waste_rank
+and cap_overrun inside process_gcode.
+
+6. Execute the plan and hand back control
+
+LayerJob owns a cursor over ordered extrusion segments. At each original
+tower visit, pour consumes the available purge from that visit, splitting a
+segment if the amount ends partway through it. Several visits can resume the
+same queue. After the final applicable visit the script finishes the remaining
+paths with the active filament. For example, if a layer's paths need 12 mm
+of filament and its two stock visits supply 5 mm and 4 mm of purge, the
+first visit deposits 5 mm, the second resumes and deposits another 4 mm,
+and the final 3 mm completes the layer. The tool changes still happen at
+the same points in the original print. Those numbers are illustrative.
+
+Emitter manages travels, lift, retraction, wipe and resumption. The rewrite
+tracks where the original stream thinks it is and where generated motion has
+actually moved. At a return to original G-code it restores coordinate and
+extrusion state, feed and retraction expectations. guard_pass adds clearance
+for moves crossing the tower region. Its scope is one tower rectangle and
+its printed height. It is not a full toolhead/gantry collision planner and
+does not validate arbitrary tower relocation or movements hidden in firmware.
+
+7. Settings, files and user feedback
+
+The plugin gets its settings from OrcaSlicer. The standalone command loads
+--config JSON and then applies any --set key=value overrides. If an option is
+omitted, DEFAULTS supplies it. Keep the defaults, parser, UI and JSON template
+in sync when changing a user-facing setting.
+
+The file wrapper writes only after the full transformation succeeds and
+replaces the destination atomically. The ; BRICKTOWER marker prevents a second
+rewrite. -o sends successful output to a separate file. Unexpected errors give
+the standalone CLI a nonzero exit status. Expected skips leave the input and
+any existing output untouched and return normally.
+
+The HTML preview shows piece totals, what prints at each tower level and the
+estimated filament difference from stock. Show details opens the report when
+conversion skips or fails. Its heading distinguishes a tower too small to
+fit any enabled footprint, too little printable capacity on a particular
+layer, and a whole-tower filament cap that is too low. The last successful
+piece list stays available in the current OrcaSlicer session. On the CLI,
+--preview writes the latest result, including a skip or error.
+
+8. Fixtures and verification
+
+The tracked raw reference is tests/OrcaBricks-2x4-dual-colour_without-plugin.gcode.
+It was sliced with OrcaSlicer 2.5.2. The matching .3mf is the project, without
+embedded G-code. Other G-code files in tests may be previously processed
+outputs. Check for ; BRICKTOWER before treating any export as a raw fixture.
+The tracked Cute Dragon export is already processed and can demonstrate an
+idempotent skip. Use git ls-files tests to see files tracked in the repository.
+
+Run the standalone smoke test from the repository root with Python 3.12+.
+
+  python -m py_compile OrcaBricks_any.py
+  python OrcaBricks_any.py --help
+  python OrcaBricks_any.py tests/OrcaBricks-2x4-dual-colour_without-plugin.gcode -o bricks.gcode --preview bricks.html
+
+On that input, the default layout produces one 2x3 brick at about 0.19 g over
+stock. Adding --set prefer_smaller_bricks=true produces three 1x2 bricks at
+about 0.40 g over stock. Adding --set extra_filament_percent=5 with that
+preference falls back to the 2x3. A 0% limit or --set brick_sizes=2x4 produces
+failure HTML. Give the cap and footprint tests separate output paths. The
+reference smoke test preserved all 60 tool commands in order and the model
+extrusion moves checked by the replay harness.
+
+When changing the script, compare original and converted slices for model
+extrusion, tool-change order and per-event required purge. Check tower support,
+physical Z, footprint, entry/exit travel, retraction and E/XYZ/feed continuity.
+Check that preview and material totals describe the accepted plan. Exercise
+no-tower, too-small tower, excessive layer purge, strict cap, and fallback
+with model and printer-specific blocks intact. Add physical print validation
+for breakaway removal and socket fit. The smoke tests cover the generated
+exports. Physical fit and real-machine clearance require their own checks.
+
+9. Optional notes for adapting the code
+
+The planner and path geometry can be extracted independently of the G-code
+reader, motion rewrite, file handling and HTML. A native slicer can provide
+the footprint, physical layer heights, effective purge per ordered visit,
+filament/tool identity and stock budget from its own plan. Its writer can
+consume the resulting paths using its existing tool-change and travel logic.
+
+In OrcaSlicer, terms to look for are Print::_make_wipe_tower in
+src/libslic3r/Print.cpp and WipeTowerIntegration in src/libslic3r/GCode.cpp.
+Follow ToolOrdering and WipeTower/WipeTower2 for the target profile. Type 2 can
+credit finish-layer extrusion toward purge and add interface extrusion. Use
+the effective per-visit deposition from the stock plan or writer, since the
+flush matrix alone does not describe it. These paths were checked in local
+OrcaSlicer checkout d3b721187d. Review the target branch before changing them.
+
+Reference links
+
+  OrcaBricks source (https://github.com/Xalies/OrcaBricks)
+  OrcaSlicer tower settings (https://www.orcaslicer.com/wiki/print_settings/multimaterial/multimaterial_settings_prime_tower)
+  OrcaSlicer export integration (https://github.com/OrcaSlicer/OrcaSlicer/blob/main/src/libslic3r/GCode.hpp)
