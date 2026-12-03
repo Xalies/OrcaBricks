@@ -4,9 +4,8 @@ Install [Python 3.12 or newer](https://www.python.org/downloads/) and save [Orca
 
 ## Set up in Bambu Studio
 
-1. In the **Prepare** tab, turn on **Advanced** and open **Others → Post-processing scripts** in the left settings sidebar.
+1. In the **Prepare** tab, turn on **Advanced** and open **Others**, scroll down to **Post-processing scripts** in the left settings sidebar.
 2. Paste the command below on one line. Replace the paths with your own and keep the quotes.
-3. Enable **Prime tower** and save your Process preset. Slice a multicolour print and export the G-code.
 
 ```text
 "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
@@ -14,7 +13,7 @@ Install [Python 3.12 or newer](https://www.python.org/downloads/) and save [Orca
 
 To find the full Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux.
 
-Bambu Studio supplies the G-code path. Open the HTML file written by `--preview` to see the pieces, or the reason OrcaBricks kept the original G-code.
+A HTML file written by `--preview` to see the pieces, or the reason if failed.
 
 ## Change settings
 
