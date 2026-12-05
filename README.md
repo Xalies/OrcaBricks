@@ -31,7 +31,7 @@ Use **Extra filament** to cap filament above the stock tower or leave it on **Au
 
 Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
 
-1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [[OrcaBricks_any.py](OrcaBricks_any.py)](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and [OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
+1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [[OrcaBricks_any.py](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and [OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
 2. In **Prepare** turn on **Advanced**, Open **Others** tab and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
 3. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
 
