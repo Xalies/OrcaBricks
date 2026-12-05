@@ -27,9 +27,25 @@ Check **Activate** for **OrcaBricks Prime Tower** in the Plugins window.
 
 Use **Extra filament** to cap filament above the stock tower or leave it on **Auto**. Turn on **Prefer smaller bricks** if you’d like more small pieces where they fit.
 
-## Bambu Studio and other slicers
+## Manual setup for OrcaSlicer forks and other slicers
 
-See the [standalone setup and settings guide](README-others.md).
+Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
+
+1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](OrcaBricks_any.py) and [OrcaBricks-settings.json](OrcaBricks-settings.json) in the same folder.
+2. In **Prepare**, select **Global** in the settings sidebar and turn on **Advanced**. Open **Others** and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
+3. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
+
+   ~~~text
+   "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
+   ~~~
+
+4. Save the preset to reuse the command. Enable **Prime tower**, slice the multicolour plate, and export the G-code. Open the HTML report in your browser to see the pieces or why conversion was skipped or failed.
+
+To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Edit the JSON file to save your settings. Append `--set allow_plates=false --set extra_filament_percent=10` to the command to override those settings for that run.
+
+## Piece reference
+
+Browse the [reference STLs](reference-pieces/) for the bricks, plates, tiles, slopes, and round pieces OrcaBricks can make.
 
 OrcaBricks is a work in progress. Contributions are welcome.
 
@@ -51,16 +67,23 @@ Installing and activating the plugin makes **Brick Prime Tower** available to ad
 
 ### What the settings do
 
-| Setting | What it does |
-| --- | --- |
-| **Extra filament** | Limits the whole tower, including scaffold and finishing the top. If the stock tower uses 20 g, **10%** allows up to 22 g. **Auto** uses the default planning rules. |
-| **Prefer smaller bricks** | Favours more small pieces when layouts cover the same area and tries smaller sizes first in scaffold space. The planner can try larger pieces if needed to fit the print limits. |
-| **Piece types and sizes** | Choose which sizes to allow. Medium bricks are 6.4 mm tall and plates are 3.2 mm tall, before the studs. Tiles and slopes are top-level pieces. Tiles require plates to be enabled. |
-| **Finish the top block** | Allows extra tower visits to finish the top piece when the print has suitable later layers and the filament limit permits it. |
-| **Rotate alternate brick levels by 90°** | Turns levels where the layout allows it. This requires a solid spacer cap and can add scaffold. |
-| **Allow mixed materials** | Allows a tower with different filament types. OrcaBricks normally keeps the stock tower when it detects different types that may not bond, such as PLA and PETG. |
+| Setting | JSON key | What it does |
+| --- | --- | --- |
+| **Extra filament** | `extra_filament_percent` | Caps the whole tower at 0–100% extra, including scaffold and finishing the top. A **10%** limit allows up to 22 g for a 20 g stock tower. Use `null` in JSON or `auto` with `--set` for **Auto**. |
+| **Prefer smaller bricks** | `prefer_smaller_bricks` | Favours more small pieces when layouts cover the same area and tries smaller sizes first in scaffold space. The planner can try larger pieces if needed to fit the print limits. |
+| **Piece sizes** | `brick_sizes` | Choose sizes in studs, for example `"2x4,2x3,1x1"`. |
+| **Plate** | `allow_plates` | Allows 3.2 mm plates. Tiles also require this setting. |
+| **Round** | `allow_round` | Allows 1×1 and 2×2 rounds on upper levels. A solid circular spacer cap lets aligned, matching rounds stack one level farther down. |
+| **4×4 plate** and **Round 4×4 plate** | `allow_4x4_plates`, `allow_round_4x4_plates` | Allows either of the optional wide top plates. Both require **Plate**. |
+| **Finish the top block** | `finish_top_block` | Allows extra tower visits to finish the top piece when the print has suitable later layers and the filament limit permits it. |
+| **Rotate alternate brick levels by 90°** | `alternate_levels` | Turns levels where the layout allows it. This requires a solid spacer cap and can add scaffold. |
+| **Allow mixed materials** | `allow_mixed_materials` | Allows a tower with different filament types. OrcaBricks normally keeps the stock tower when it detects different types that may not bond, such as PLA and PETG. |
+
+Medium bricks are 6.4 mm tall before the studs. Tiles and slopes are top-level pieces.
 
 The **Breakaway** section controls the gap between pieces and the spacer around the studs. **Studs and sockets** controls fit. **Fill and support** covers scaffold and hidden-line flow, and **Print and travel** covers speeds and nozzle lift. Standalone users can find the matching keys and defaults in [OrcaBricks-settings.json](OrcaBricks-settings.json).
+
+The wide plates fit on the top level of towers about 32 mm wide and deep or larger. The round plate has 12 studs with the corners left out. OrcaBricks tries the normal layout if the larger plate can't fit the purge, support, or filament budget.
 
 ### Read the preview or a failure report
 
@@ -78,10 +101,14 @@ If OrcaBricks skips the conversion or runs into an error, it keeps the original 
 
 ### Run on an exported G-code file
 
-For Bambu Studio setup, see [OrcaBricks outside OrcaSlicer](README-others.md). You can also run the script yourself on a plain `.gcode` export using Python 3.12 or newer. From the folder containing the script and settings file, run the command below with your G-code filename.
+You can also run the script yourself on a plain `.gcode` export. From the folder containing the script and settings file, run the command below with your G-code filename.
 
 ```text
 python OrcaBricks_any.py input.gcode -o output.gcode --config OrcaBricks-settings.json --preview OrcaBricks-preview.html
 ```
 
 `-o` writes a separate G-code file on success. `--preview` saves either the brick preview or the failure report, so the HTML reflects the latest attempt.
+
+## License
+
+OrcaBricks is released under the [MIT License](LICENSE).

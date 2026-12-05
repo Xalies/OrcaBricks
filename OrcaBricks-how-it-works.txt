@@ -56,7 +56,7 @@ purge from an AMS chute, and workshop shims are outside the current design.
         the same information as structured results.
   OrcaBricks-settings.json
         The full standalone settings template. Values match DEFAULTS.
-  README.md and README-others.md
+  README.md
         User setup, CLI examples, and expected behaviour.
 
 3. Read the stock job and find the required purge

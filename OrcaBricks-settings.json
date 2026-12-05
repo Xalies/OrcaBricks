@@ -5,6 +5,8 @@
   "prefer_smaller_bricks": false,
   "allow_medium_bricks": true,
   "allow_plates": true,
+  "allow_4x4_plates": false,
+  "allow_round_4x4_plates": false,
   "allow_tiles": true,
   "allow_slopes": true,
   "allow_round": true,

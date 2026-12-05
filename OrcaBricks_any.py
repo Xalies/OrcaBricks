@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.6.12"
+# version = "0.7.0"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
 
-PLUGIN_VERSION = "0.6.12"
+PLUGIN_VERSION = "0.7.0"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -36,6 +36,8 @@ DEFAULTS: dict = {
     "prefer_smaller_bricks": False,
     "allow_medium_bricks": True,
     "allow_plates": True,
+    "allow_4x4_plates": False,
+    "allow_round_4x4_plates": False,
     "allow_tiles": True,
     "allow_slopes": True,
     "allow_round": True,
@@ -100,6 +102,7 @@ BRICK_H = 9.6
 MEDIUM_BRICK_H = 6.4
 PLATE_H = 3.2
 EDGE = 0.1
+ROUND_4X4_RADIUS = 2 * PITCH - EDGE - 0.1
 # Put extra purge into hidden lines so the fit surfaces keep their shape.
 INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
@@ -381,8 +384,10 @@ class Brick:
         return (self.x + EDGE, self.y + EDGE, self.x + PITCH * self.nx - EDGE, self.y + PITCH * self.ny - EDGE)
 
     def studs(self):
+        large_round = self.shape == "round" and self.nx == self.ny == 4
         return [(self.x + PITCH * (i + 0.5), self.y + PITCH * (j + 0.5))
-                for i in range(self.nx) for j in range(self.ny)]
+                for i in range(self.nx) for j in range(self.ny)
+                if not (large_round and i in (0, 3) and j in (0, 3))]
 
     def top_studs(self):
         # A slope only has studs on the raised row.
@@ -394,6 +399,8 @@ class Brick:
 
 
 def theme_pieces(cells, theme):
+    if theme == "round_4x4":
+        return [replace(b, shape="round") for b in cells]
     out = []
     for b in cells:
         if theme == "round":
@@ -489,8 +496,12 @@ def order_paths(paths):
     return out + faces
 
 
+def circle_segments(r):
+    return max(12, int(math.tau * r / 0.35))
+
+
 def circle(cx, cy, r, start_angle=0.0):
-    n = max(12, int(2 * math.pi * r / 0.35))
+    n = circle_segments(r)
     return [(cx + r * math.cos(start_angle + 2 * math.pi * k / n),
              cy + r * math.sin(start_angle + 2 * math.pi * k / n)) for k in range(n + 1)]
 
@@ -715,8 +726,17 @@ def spacer_clearance_limits(st, capped):
     return min(outer, inner), outer
 
 
+def spacer_hole_radius(spec, st):
+    clearance = spec.spacer_stud_clearance
+    if clearance is None and spec.spacer_last and spec.spacer_z - spec.t >= spec.z - 1e-6:
+        clearance, _ = spacer_clearance_limits(st, spec.spacer_cap)
+    if clearance is None or clearance <= 0:
+        clearance = st["spacer_clearance"] + st["spacer_stud_relief"]
+    return st["stud_diameter"] / 2 + clearance + st["line_width"] / 2
+
+
 def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, planning_limit=None, *,
-                plates_between_levels=True):
+                plates_between_levels=True, require_top_plate=False):
     # Fit each brick's body, top and studs to the available slicer layers.
     allow_plates = settings["allow_plates"]
     socket_depth = settings["socket_depth"]
@@ -837,7 +857,9 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
                 break
             i, base = end, next_base(sp)
     else:
-        heights = [("brick", BRICK_H, stud_height), ("medium brick", MEDIUM_BRICK_H, stud_height)]
+        heights = [("brick", BRICK_H, stud_height)]
+        if settings["allow_medium_bricks"]:
+            heights.append(("medium brick", MEDIUM_BRICK_H, stud_height))
         if allow_plates:
             heights.append(("plate", PLATE_H, stud_height))
             if settings["allow_tiles"]:
@@ -855,6 +877,8 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
                     if not sp or (kind == "tile" and (has_next or end is None)):
                         continue
                     if kind == "plate" and has_next and not plates_between_levels:
+                        continue
+                    if require_top_plate and not has_next and (kind != "plate" or end is None or sp[-1].idx > max_layer):
                         continue
                     choice = prepare(kind, end, sp)
                     overload, material = map(sum, zip(*(layer_cost(s) for s in sp)))
@@ -1018,19 +1042,39 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
         sd = min(1.0, max(spacer_d, 0.05))
         studs = [(sx, sy) for b in bricks for (sx, sy) in b.top_studs()]
         spacer_edges, spacer_ties, sp_paths = [], [], []
-        clearance = spec.spacer_stud_clearance
-        if clearance is None and spec.spacer_last and sz - t >= z - 1e-6:
-            clearance, _ = spacer_clearance_limits(st, spec.spacer_cap)
-        if clearance is None or clearance <= 0:
-            clearance = st["spacer_clearance"] + st["spacer_stud_relief"]
         # Stop each line half a bead short of the clearance around the stud.
-        holes = [(sx, sy, stud_r + clearance + d) for (sx, sy) in studs]
+        hole_r = spacer_hole_radius(spec, st)
+        holes = [(sx, sy, hole_r) for sx, sy in studs]
         along_y = spec.idx % 2 == 0
         cap_paths = []
+        cap_rims = []
         cap_z = sz + t
-        for (rx0, ry0, rx1, ry1) in [b.outer for b in bricks] + [s.outer for s in scaffold]:
+        for piece in [*bricks, *scaffold]:
+            rx0, ry0, rx1, ry1 = piece.outer
             x0, y0, x1, y1 = rx0 + w, ry0 + w, rx1 - w, ry1 - w
             ties, gaps = spacer_cross_ties(x0, y0, x1, y1, holes, w, along_y, sz, t)
+            if isinstance(piece, Brick) and piece.shape == "round":
+                cx, cy = (rx0 + rx1) / 2, (ry0 + ry1) / 2
+                r = PITCH * piece.nx / 2 - EDGE - 0.1
+                if piece.nx == 4:
+                    spacer_edges += ring_paths(cx, cy, r - w, r, w, sz, t, "spacer")
+                else:
+                    spacer_edges += _round_spacer_rim(cx, cy, r - d, holes, w, sz, t)
+                for tie in ties:
+                    pos = tie.pts[0][1 if along_y else 0]
+                    offset = pos - (cy if along_y else cx)
+                    if abs(offset) >= r - d:
+                        continue
+                    span = math.sqrt((r - d) ** 2 - offset ** 2)
+                    tie.pts = ([(cx - span, pos), (cx + span, pos)] if along_y
+                               else [(pos, cy - span), (pos, cy + span)])
+                    spacer_ties.append(tie)
+                sp_paths += _disc_lines(cx, cy, r - d, w / sd, along_y, holes, sz, t, "spacer", w, gaps)
+                if spec.spacer_cap and piece.nx < 4:
+                    # Bridge across the grid, then finish the rim on the new fill.
+                    cap_paths += _disc_lines(cx, cy, r - d, w, not along_y, [], cap_z, t, "spacer_cap", w)
+                    cap_rims += ring_paths(cx, cy, r - w, r, w, cap_z, t, "spacer_cap")
+                continue
             spacer_edges.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d), sz, w, t, "spacer"))
             spacer_ties.extend(ties)
             sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t, "spacer", bead_w=w, gaps=gaps)
@@ -1040,14 +1084,50 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
                 # Cross the grid underneath so the cap has support along each line.
                 cap_paths += zigzag(x0, y0, x1, y1, w, not along_y, cap_z, t, "spacer_cap")
         # Print the edges and ties first so the short runs have a place to land.
-        for group, group_paths in ((-2, spacer_edges), (-4, spacer_ties), (-5, sp_paths), (-3, cap_paths)):
+        for group, group_paths in ((-2, spacer_edges), (-4, spacer_ties), (-5, sp_paths),
+                                   (-3, cap_paths), (-6, cap_rims)):
             for path in group_paths:
                 path.grp = group
             paths.extend(group_paths)
     return paths
 
 
-def _disc_lines(cx, cy, R, spacing, along_y, holes, z, t, kind, bead_w):
+def _round_spacer_rim(cx, cy, r, holes, w, z, t):
+    if r <= 0:
+        return []
+    # A 2×2's outer studs reach into the rim. Leave those arcs open.
+    segments = circle_segments(r)
+    sag = r * (1 - math.cos(math.pi / segments))
+    cuts = []
+    for hx, hy, hole_r in holes:
+        dx, dy = hx - cx, hy - cy
+        dist = math.hypot(dx, dy)
+        padded = hole_r + sag  # Keep the straight chords clear as well.
+        if dist + r <= padded:
+            return []
+        if abs(dist - r) >= padded:
+            continue
+        angle = math.atan2(dy, dx) % math.tau
+        cosine = (dist * dist + r * r - padded * padded) / (2 * dist * r)
+        half = math.acos(max(-1.0, min(1.0, cosine)))
+        cuts.extend((angle - half + wrap, angle + half + wrap) for wrap in (-math.tau, 0, math.tau))
+    runs = _subtract(0.0, math.tau, cuts)
+    if len(runs) > 1 and runs[0][0] == 0.0 and runs[-1][1] == math.tau:
+        runs = runs[1:-1] + [(runs[-1][0], math.tau + runs[0][1])]
+    paths = []
+    for a, b in runs:
+        if r * (b - a) < w * 0.8:
+            continue
+        count = math.ceil((b - a) * segments / math.tau)
+        angles = [a + (b - a) * i / count for i in range(count + 1)]
+        points = [(cx + r * math.cos(phi), cy + r * math.sin(phi)) for phi in angles]
+        if b - a == math.tau:
+            points[-1] = points[0]
+        paths.append(Path(points, z, w, t, "spacer"))
+    return paths
+
+
+def _disc_lines(cx, cy, R, spacing, along_y, holes, z, t, kind, bead_w, gaps=()):
     paths = []
     if R <= bead_w * 0.5:
         return paths
@@ -1057,7 +1137,7 @@ def _disc_lines(cx, cy, R, spacing, along_y, holes, z, t, kind, bead_w):
         off = -R + sp * (k + 0.5)
         h = math.sqrt(max(R * R - off * off, 0.0))
         p = (cx + off) if along_y else (cy + off)
-        cuts = []
+        cuts = list(gaps)
         for (hx, hy, r) in holes:
             d = abs(p - (hx if along_y else hy))
             if d < r:
@@ -1083,13 +1163,26 @@ def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
     wall = (PITCH / 2 - stud_r - c) - EDGE
     along = spec.idx % 2 == 0
     hr = stud_r + c
+    if n == 4 and spec.socket_roof:
+        openings = []
+        for sx, sy in p.studs():
+            radius = hr + w * 0.75
+            openings.append((sx, sy, radius))
+            paths += _disc_lines(sx, sy, radius, w, along, [], z, t, "socket_bridge", w)
+        paths += _disc_lines(cx, cy, R - w, w, along, openings, z, t, "fill", w)
+        paths += ring_paths(cx, cy, R - w, R, w, z, t, "deck_edge")
+        return paths
     if spec.region == "cavity":
         if spec.v < socket_depth:
             if n == 1:
                 paths += ring_paths(cx, cy, hr, R, w, z, t, "hole")
             else:
-                holes = [(sx, sy, hr) for (sx, sy) in p.studs()]
-                paths += _disc_lines(cx, cy, R - w * 0.5, w, along, holes, z, t, "socket", w)
+                holes = [(sx, sy, hr + (w / 2 if n == 4 else 0.0)) for (sx, sy) in p.studs()]
+                kind = "socket"
+                if n == 4:
+                    paths += ring_paths(cx, cy, R - w, R, w, z, t, "wall")
+                    kind = "socket_entry_fill" if spec.socket_entry else "socket"
+                paths += _disc_lines(cx, cy, R - w * 0.5, w, along, holes, z, t, kind, w)
             return paths
         if n == 1:
             paths += ring_paths(cx, cy, 0, R, w, z, t, "fill")
@@ -1713,7 +1806,7 @@ def elem_label(e):
     theme = e.get("theme", "rect")
     if theme == "slope":
         return "slope"
-    if theme == "round":
+    if theme in ("round", "round_4x4"):
         return "round " + e["kind"]
     return e["kind"]
 
@@ -2213,7 +2306,14 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             extra += min(support_e, max(0.0, used[li] - need_of(li)))
         return sum(used.values()), extra
 
-    def build_plan(schedule, layout=None):
+    def layout_guard(cells, supports):
+        occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
+        return (min(guard[0], min(r[0] for r in occupied) - brim - 1.0),
+                min(guard[1], min(r[1] for r in occupied) - brim - 1.0),
+                max(guard[2], max(r[2] for r in occupied) + brim + 1.0),
+                max(guard[3], max(r[3] for r in occupied) + brim + 1.0))
+
+    def build_plan(schedule, layout=None, *, top_theme=None):
         specs, elements, _ = schedule
         n_el = len(elements)
         if layout is not None:
@@ -2222,22 +2322,34 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         top_e = n_el - 1
         top_spacer = any(s.spacer for s in specs.values() if s.elem == top_e)
         allow_top_slope = n_el > 1 and elements[-1]["kind"] == "brick" and st["allow_slopes"] and not top_spacer
-        first_round = max(1, n_el - max(1, n_el // 3)) if st["allow_round"] else n_el
+        first_round = max(1, n_el - max(1, n_el // 3))
 
         def choose_shape(e_idx, rounds_above):
             cells = elem_cells[e_idx]
             e_layers = sorted(li for li, s in specs.items() if s.elem == e_idx)
             scaf = scaf_cells[e_idx]
+            if e_idx == top_e and top_theme is not None:
+                pieces = theme_pieces(cells, top_theme)
+                return top_theme, pieces, plan_element(specs, e_layers, pieces, scaf), set()
             if e_idx == top_e and allow_top_slope and any(b.nx == 2 or b.ny == 2 for b in cells):
                 pieces = theme_pieces(cells, "slope")
                 plan = plan_element(specs, e_layers, pieces, scaf)
                 if plan[1][0] <= st["max_hidden_flow"]:
                     return "slope", pieces, plan, set()
-            if cells and e_idx >= first_round and (e_idx == top_e or rounds_above):
+            lower_round = (e_idx > 0 and e_idx == first_round - 1
+                           and any(specs[li].spacer_cap for li in e_layers))
+            if (st["allow_round"] and cells and (e_idx >= first_round or lower_round)
+                    and (e_idx == top_e or rounds_above)):
                 pieces = theme_pieces(cells, "round")
                 footprints = {(b.x, b.y, b.nx, b.ny) for b in pieces}
+                # Keep the rim around a 1×1 or a clear tie between 2×2 studs.
+                limit = (PITCH - st["line_width"]) / 2
+                if any(b.nx == 1 for b in pieces):
+                    rim = limit - EDGE - 0.1
+                    limit = rim * math.cos(math.pi / circle_segments(rim))
+                spacer_fits = all(spacer_hole_radius(specs[li], st) < limit for li in e_layers if specs[li].spacer)
                 # Keep round pieces above matching footprints so they have support.
-                if rounds_above <= footprints:
+                if spacer_fits and rounds_above <= footprints and (not lower_round or rounds_above == footprints):
                     plan = plan_element(specs, e_layers, pieces, scaf)
                     if plan[1][0] <= st["max_hidden_flow"]:
                         return "round", pieces, plan, footprints
@@ -2297,11 +2409,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 if trial[2][0] > st["max_hidden_flow"] or not fits_budget:
                     continue
                 selected, result = trial_schedule, trial
-                occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
-                plan_guard = (min(guard[0], min(r[0] for r in occupied) - brim - 1.0),
-                              min(guard[1], min(r[1] for r in occupied) - brim - 1.0),
-                              max(guard[2], max(r[2] for r in occupied) + brim + 1.0),
-                              max(guard[3], max(r[3] for r in occupied) + brim + 1.0))
+                plan_guard = layout_guard(cells, supports)
                 if rotated:
                     selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
                 if seeded:
@@ -2389,6 +2497,47 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         preference = (unfinished, cost) if extend_top else (cost, unfinished)
         return *constraint_rank(plan), *preference, total
 
+    large_plate_themes = []
+    if st["allow_plates"] and min(fw, fh) >= PITCH * 4 - 2 * EDGE:
+        if st["allow_round_4x4_plates"]:
+            large_plate_themes.append("round_4x4")
+        if st["allow_4x4_plates"]:
+            large_plate_themes.append("rect")
+
+    def try_large_top_plate(schedule, base_layout, reference):
+        specs, elements, notes = schedule
+        top = len(elements) - 1
+        if elements[top]["kind"] != "plate" or not elements[top]["complete"]:
+            return None
+        if not any(s.elem == top and s.region == "deck" for s in specs.values()):
+            return None
+        if top and not any(s.elem == top - 1 and s.spacer_cap for s in specs.values()):
+            return None
+
+        plate = Brick((foot[0] + foot[2]) / 2 - PITCH * 2, (foot[1] + foot[3]) / 2 - PITCH * 2, 4, 4)
+        cells = list(base_layout[1])
+        cells[top] = [plate]
+        supports = [[] for _ in cells]
+        min_span = 0.6 + 0.65 * st["line_width"]
+        # Support the whole plate footprint from the layer below down to the bed.
+        for i in range(top - 1, -1, -1):
+            supports[i] = uncovered_support(cells[i], cells[i + 1] + supports[i + 1], min_span)
+
+        line_width = st["line_width"]
+        socket_r = st["stud_diameter"] / 2 + st["stud_clearance"]
+        round_fits = math.hypot(1.5 * PITCH, 0.5 * PITCH) + socket_r + line_width <= ROUND_4X4_RADIUS
+        for theme in large_plate_themes:
+            if theme == "round_4x4" and not round_fits:
+                continue
+            trial_schedule = specs, [dict(e) for e in elements], list(notes)
+            trial = build_plan(trial_schedule, (cells, supports), top_theme=theme)
+            if any(constraint_rank(trial)):
+                continue
+            if extra_percent is None and trial[3] > max(reference[3], trial[4] * 1.01) + 1e-6:
+                continue
+            return trial_schedule, trial, layout_guard(cells, supports)
+        return None
+
     def select_plan(end_layer, planning_limit, settings):
         selected = plan_layers(zs, last_tower, end_layer, settings, gap, planning_limit=planning_limit)
         if not selected[0]:
@@ -2413,6 +2562,16 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 trial_schedule, trial, trial_guard = refine_plan(taller, build_plan(taller))
                 if waste_rank(trial_schedule, trial) < waste_rank(selected, result):
                     selected, result, selected_guard = trial_schedule, trial, trial_guard
+        if large_plate_themes:
+            large = try_large_top_plate(selected, result, result)
+            if large is None:
+                top_plate = plan_layers(zs, last_tower, end_layer, settings, gap, height_layer_cost, planning_limit,
+                                        plates_between_levels=False, require_top_plate=True)
+                if top_plate[0]:
+                    top_plate, layout, _ = refine_plan(top_plate, build_plan(top_plate))
+                    large = try_large_top_plate(top_plate, layout, result)
+            if large is not None:
+                selected, result, selected_guard = large
         return selected, result, selected_guard
 
     planning_limit = len(zs) - 1 if use_stock_finish else max_layer
@@ -3099,6 +3258,10 @@ label.piece:hover,.size:hover{background:var(--card)}
 .piece svg{grid-column:1;grid-row:1;width:54px;height:34px;color:var(--on);fill:currentColor}
 .piece input:not(:checked) ~ svg{color:var(--muted)}
 .piece svg .top{opacity:.34}.piece svg .front{opacity:.72}
+.plate-profile{grid-column:1;grid-row:1;justify-self:center;width:25px;height:25px;box-sizing:border-box;
+  border:1px solid currentColor;color:var(--muted);background:var(--card)}
+.plate-profile.round{border-radius:50%}
+.piece input:checked ~ .plate-profile{color:var(--on)}
 .piece-copy{grid-column:2;grid-row:1}
 .piece-copy small,.piece-fixed{display:block;color:var(--muted);font-size:12px;line-height:1.4}
 .piece-copy small strong{color:var(--fg);font-weight:600}
@@ -3221,7 +3384,17 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
    <ellipse class="top" cx="39" cy="11" rx="20" ry="7"/>
    <path d="M33 6H45V9A6 2.5 0 0 1 33 9Z"/><ellipse class="front" cx="39" cy="6" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">For upper levels, including the top.</small></span>
+  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Matching small rounds can stack on circular spacer caps.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_4x4_plates" aria-labelledby="large-plate-name" aria-describedby="large-plate-desc">
+  <span class="plate-profile" aria-hidden="true"></span>
+  <span class="piece-copy"><b id="large-plate-name">4×4 plate</b><small id="large-plate-desc"><strong>Top level only.</strong> Requires plates.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_round_4x4_plates" aria-labelledby="large-round-name" aria-describedby="large-round-desc">
+  <span class="plate-profile round" aria-hidden="true"></span>
+  <span class="piece-copy"><b id="large-round-name">Round 4×4 plate</b><small id="large-round-desc"><strong>Top level only.</strong> Requires plates. 12 studs.</small></span>
  </label>
 </div>
 </div>
