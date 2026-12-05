@@ -39,7 +39,7 @@ Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Ba
    "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
    ~~~
 
-4. Slice your multicolour plate, and export the G-code. You can open the HTML report if you want to see the pieces or why conversion was skipped or failed.
+4. Slice your multicolour plate, and print or export the G-code. You can open the HTML report if you want to see the pieces or why conversion was skipped or failed. Slicers may not show the process g-code on the bed
 
 To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Edit the JSON file to save your settings. Append `--set allow_plates=false --set extra_filament_percent=10` to the command to override those settings for that run.
 
