@@ -21,7 +21,6 @@
   "max_purge_speed": 150.0,
   "brick_gap": 1.0,
   "breakaway_gap": 0.25,
-  "solid_spacer_cap": true,
   "capped_stud_lift": 0.05,
   "spacer_stud_relief": 0.15,
   "spacer_density": 0.25,

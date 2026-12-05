@@ -45,7 +45,7 @@ To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on 
 
 ## Piece reference
 
-Browse the [reference STLs](reference-pieces/) for the bricks, plates, tiles, slopes, and round pieces OrcaBricks can make.
+Browse the [reference STLs](reference-pieces/) or [download all 42 models as a ZIP](reference-pieces/OrcaBricks-reference-pieces.zip).
 
 OrcaBricks is a work in progress. Contributions are welcome.
 
@@ -76,12 +76,12 @@ Installing and activating the plugin makes **Brick Prime Tower** available to ad
 | **Round** | `allow_round` | Allows 1×1 and 2×2 rounds on upper levels. A solid circular spacer cap lets aligned, matching rounds stack one level farther down. |
 | **4×4 plate** and **Round 4×4 plate** | `allow_4x4_plates`, `allow_round_4x4_plates` | Allows either of the optional wide top plates. Both require **Plate**. |
 | **Finish the top block** | `finish_top_block` | Allows extra tower visits to finish the top piece when the print has suitable later layers and the filament limit permits it. |
-| **Rotate alternate brick levels by 90°** | `alternate_levels` | Turns levels where the layout allows it. This requires a solid spacer cap and can add scaffold. |
+| **Rotate alternate brick levels by 90°** | `alternate_levels` | Turns levels where the gap and layout allow it. It can add scaffold. |
 | **Allow mixed materials** | `allow_mixed_materials` | Allows a tower with different filament types. OrcaBricks normally keeps the stock tower when it detects different types that may not bond, such as PLA and PETG. |
 
 Medium bricks are 6.4 mm tall before the studs. Tiles and slopes are top-level pieces.
 
-The **Breakaway** section controls the gap between pieces and the spacer around the studs. **Studs and sockets** controls fit. **Fill and support** covers scaffold and hidden-line flow, and **Print and travel** covers speeds and nozzle lift. Standalone users can find the matching keys and defaults in [OrcaBricks-settings.json](OrcaBricks-settings.json).
+The **Breakaway** section controls the gap between pieces and the spacer around the studs. Each breakaway spacer between levels has a solid cap to support the next piece. **Studs and sockets** controls fit. **Fill and support** covers scaffold and hidden-line flow, and **Print and travel** covers speeds and nozzle lift. Standalone users can find the matching keys and defaults in [OrcaBricks-settings.json](OrcaBricks-settings.json).
 
 The wide plates fit on the top level of towers about 32 mm wide and deep or larger. The round plate has 12 studs with the corners left out. OrcaBricks tries the normal layout if the larger plate can't fit the purge, support, or filament budget.
 

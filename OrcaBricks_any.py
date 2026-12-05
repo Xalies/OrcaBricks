@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.7.0"
+# version = "0.7.1"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
 
-PLUGIN_VERSION = "0.7.0"
+PLUGIN_VERSION = "0.7.1"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -52,7 +52,6 @@ DEFAULTS: dict = {
     "max_purge_speed": 150.0,
     "brick_gap": 1.0,
     "breakaway_gap": 0.25,
-    "solid_spacer_cap": True,
     "capped_stud_lift": 0.05,
     "spacer_stud_relief": 0.15,
     "spacer_density": 0.25,
@@ -812,7 +811,7 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
 
     def prepare(kind, end, sp):
         has_next = end is not None and end <= last_tower
-        use_cap = has_next and settings.get("solid_spacer_cap", DEFAULTS["solid_spacer_cap"]) and gap > 0
+        use_cap = has_next and gap > 0
         # Give the studs a little more room below the cap.
         extra_lift = settings["capped_stud_lift"] / DEFAULTS["capped_stud_lift"] * min(0.05, gap / 6)
         lower_gap = gap + extra_lift if use_cap else gap
@@ -839,7 +838,7 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, layer_cost=None, p
         return kind, end, sp
 
     def next_base(sp):
-        # Leave a gap on each side of the spacer and room for the optional cap.
+        # Leave room for the cap and the gaps around the spacer.
         last = sp[-1]
         if last.spacer_cap:
             return last.spacer_z + gap + last.t
@@ -2385,39 +2384,38 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
 
     def refine_plan(selected, result):
         plan_guard = guard
-        if st["solid_spacer_cap"]:
-            rotate_levels = st["alternate_levels"] and any(spec.spacer_cap for spec in selected[0].values())
-            layouts = [(True, False)] if rotate_levels else []
-            if not prefer_smaller:
-                if rotate_levels:
-                    layouts.append((True, True))
-                layouts.append((False, True))
-            for rotate, add_bricks in layouts:
-                layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
-                if layout is None:
-                    continue
-                cells, supports, rotated, seeded = layout
-                if rotate and not rotated:
-                    continue
-                trial_schedule = (selected[0], [dict(e) for e in selected[1]], list(selected[2]))
-                trial = build_plan(trial_schedule, (cells, supports))
-                if extra_percent is None:
-                    # Auto allows extra support for rotation on its own.
-                    fits_budget = (rotated and not seeded) or trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
-                else:
-                    fits_budget = not cap_overrun(trial[3])
-                if trial[2][0] > st["max_hidden_flow"] or not fits_budget:
-                    continue
-                selected, result = trial_schedule, trial
-                plan_guard = layout_guard(cells, supports)
-                if rotated:
-                    selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
-                if seeded:
-                    selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
-                break
+        rotate_levels = st["alternate_levels"] and any(spec.spacer_cap for spec in selected[0].values())
+        layouts = [(True, False)] if rotate_levels else []
+        if not prefer_smaller:
+            if rotate_levels:
+                layouts.append((True, True))
+            layouts.append((False, True))
+        for rotate, add_bricks in layouts:
+            layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
+            if layout is None:
+                continue
+            cells, supports, rotated, seeded = layout
+            if rotate and not rotated:
+                continue
+            trial_schedule = (selected[0], [dict(e) for e in selected[1]], list(selected[2]))
+            trial = build_plan(trial_schedule, (cells, supports))
+            if extra_percent is None:
+                # Auto allows extra support for rotation on its own.
+                fits_budget = (rotated and not seeded) or trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
+            else:
+                fits_budget = not cap_overrun(trial[3])
+            if trial[2][0] > st["max_hidden_flow"] or not fits_budget:
+                continue
+            selected, result = trial_schedule, trial
+            plan_guard = layout_guard(cells, supports)
+            if rotated:
+                selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
+            if seeded:
+                selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
+            break
         specs, elements, notes = selected
         jobs, elem_cells, worst, total, allowed, scaf_cells = result
-        if st["solid_spacer_cap"] and worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
+        if worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
             decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
             e_layers = [[] for _ in elements]
             for li in sorted(specs):
@@ -3318,7 +3316,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
-<p class="sub">Requires a solid spacer cap. Rotating can use more filament for support.</p>
+<p class="sub">Rotation needs a gap between levels and can use more filament for support.</p>
 <div class="filament-limit">
   <div class="row"><label for="extra_filament_percent">Extra filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
   <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
@@ -3409,7 +3407,6 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 <div class="tuning">
   <details open>
     <summary>Breakaway</summary>
-    <label class="row"><input type="checkbox" id="solid_spacer_cap"> Solid spacer cap</label>
     <div class="tuning-grid">
       <label class="tuning-field">Gap between levels (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
       <label class="tuning-field">Extra clearance around studs (mm)<input type="number" min="0" step="0.01" id="spacer_stud_relief" required><small>Added per side to help the spacer release.</small></label>
@@ -3598,6 +3595,7 @@ function read() {
   else
     delete config.finish_last_brick;
   delete config.extra_finish_visits;
+  delete config.solid_spacer_cap;
   delete config.brick_style;
   delete config.minimum_inner_fill;
   delete config.socket_fill_density;
