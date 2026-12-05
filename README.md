@@ -13,9 +13,9 @@ Check **Activate** for **OrcaBricks Prime Tower** in the Plugins window.
 
 ## Use it
 
-1. In **Prepare**, select **Global** beside **Process** in the left sidebar and switch to **Advanced** or **Expert**.
-2. In **Others**, scroll to **Slicing Pipeline Plugin** and click **Add plugin**. Choose **Brick Prime Tower — OrcaBricks Prime Tower** and click **OK**.
-3. In **Multimaterial**, enable **Prime tower**. Save the preset using the disk icon beside its name.
+1. In **Prepare** switch to **Advanced** or **Expert**.
+2. In **Others** scroll to **Slicing Pipeline Plugin** and click **Add plugin**. Choose **Brick Prime Tower — OrcaBricks Prime Tower** and click **OK**.
+3. In **Multimaterial** enable **Prime tower**.
 4. Slice a multicolour print, then **export G-code** or **send it to the printer**. Click **Show bricks** to preview the pieces or **Show details** to see why a conversion was skipped or failed.
 
 **Last brick preview** in the plugin settings reopens the latest successful preview during the same OrcaSlicer session.
@@ -31,15 +31,15 @@ Use **Extra filament** to cap filament above the stock tower or leave it on **Au
 
 Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
 
-1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](OrcaBricks_any.py) and [OrcaBricks-settings.json](OrcaBricks-settings.json) in the same folder.
-2. In **Prepare**, select **Global** in the settings sidebar and turn on **Advanced**. Open **Others** and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
+1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and [OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
+2. In **Prepare** turn on **Advanced**, Open **Others** tab and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
 3. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
 
    ~~~text
    "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
    ~~~
 
-4. Save the preset to reuse the command. Enable **Prime tower**, slice the multicolour plate, and export the G-code. Open the HTML report in your browser to see the pieces or why conversion was skipped or failed.
+4. Slice your multicolour plate, and print or export the G-code. You can open the HTML report if you want to see the pieces or why conversion was skipped or failed. Slicers may not show the process g-code on the bed
 
 To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Edit the JSON file to save your settings. Append `--set allow_plates=false --set extra_filament_percent=10` to the command to override those settings for that run.
 
