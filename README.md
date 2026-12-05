@@ -45,7 +45,7 @@ To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on 
 
 ## Piece reference
 
-Browse the [reference STLs](reference-pieces/) or [download all 42 models as a ZIP](reference-pieces/OrcaBricks-reference-pieces.zip).
+Browse the [reference STLs and tower assembly guide](reference-pieces/) or [download all 42 pieces and nine capped spacers as a ZIP](reference-pieces/OrcaBricks-reference-pieces.zip).
 
 OrcaBricks is a work in progress. Contributions are welcome.
 

@@ -1,6 +1,6 @@
 # OrcaBricks piece reference
 
-This folder contains 42 individual STL models for the pieces available through the standard settings in OrcaBricks 0.7.0. Each file uses millimetres and sits flat on the build plate.
+This folder contains 42 individual piece STLs and nine capped spacer STLs. Each model uses millimetres, is centred in XY, and starts at Z = 0.
 
 | Folder | Pieces | Body height |
 | --- | --- | --- |
@@ -10,7 +10,24 @@ This folder contains 42 individual STL models for the pieces available through t
 | [Tiles](tiles/) | 7 standard sizes with smooth tops | 3.2 mm |
 | [Slopes](slopes/) | 45° slopes in 1×2, 2×2, 2×3, and 2×4 | 9.6 mm at the raised row |
 | [Round](round/) | 1×1 and 2×2 bricks, medium bricks, plates, and tiles, plus the round 4×4 plate | 3.2, 6.4, or 9.6 mm |
+| [Capped spacers](spacers/) | 7 standard sizes plus 1×1 and 2×2 rounds | 1.90 mm total |
 
 The seven standard sizes are 1×1, 1×2, 1×3, 1×4, 2×2, 2×3, and 2×4. Studs add 1.7 mm to the listed body heights. The square 4×4 has 16 studs and the round 4×4 has 12.
 
 The models use the default 8 mm stud spacing, 4.8 mm stud diameter, and 2.3 mm socket depth. The 2×2 round sockets open into the rim. These are clean, standalone shapes. Pieces made from a prime tower can vary with layer height, filament, and purge needs.
+
+## Arrange a tower
+
+Choose a spacer that matches the **lower** piece. Align their XY centres and turn the spacer with the lower piece. The spacer's openings face down around the studs, and its solid cap faces the next piece.
+
+These placement offsets use the default **0.25 mm breakaway gap** at a reference **0.20 mm layer height**. The spacer starts **0.292 mm above the lower piece's deck**. Its 1.70 mm grid and 0.20 mm cap leave a 0.25 mm gap above the cap.
+
+| Lower piece | Spacer base Z | Next piece base Z |
+| --- | --- | --- |
+| Brick | 9.892 mm | 12.042 mm |
+| Medium brick | 6.692 mm | 8.842 mm |
+| Plate | 3.492 mm | 5.642 mm |
+
+The table assumes the lower piece starts at Z = 0. For each additional level, add the offsets to that level's base Z. Tiles, slopes, and 4×4 plates go at the top.
+
+The spacer STLs use a simplified grid and continuous cap. Use the assembly to plan a tower. OrcaBricks generates its own purge paths and places the joints on the available print layers. To print a spacer on its own, put its flat cap on the bed.
