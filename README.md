@@ -13,9 +13,9 @@ Check **Activate** for **OrcaBricks Prime Tower** in the Plugins window.
 
 ## Use it
 
-1. In **Prepare**, select **Global** beside **Process** in the left sidebar and switch to **Advanced** or **Expert**.
-2. In **Others**, scroll to **Slicing Pipeline Plugin** and click **Add plugin**. Choose **Brick Prime Tower — OrcaBricks Prime Tower** and click **OK**.
-3. In **Multimaterial**, enable **Prime tower**. Save the preset using the disk icon beside its name.
+1. In **Prepare** switch to **Advanced** or **Expert**.
+2. In **Others** scroll to **Slicing Pipeline Plugin** and click **Add plugin**. Choose **Brick Prime Tower — OrcaBricks Prime Tower** and click **OK**.
+3. In **Multimaterial** enable **Prime tower**.
 4. Slice a multicolour print, then **export G-code** or **send it to the printer**. Click **Show bricks** to preview the pieces or **Show details** to see why a conversion was skipped or failed.
 
 **Last brick preview** in the plugin settings reopens the latest successful preview during the same OrcaSlicer session.
@@ -39,7 +39,7 @@ Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Ba
    "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
    ~~~
 
-4. Save the preset to reuse the command. Enable **Prime tower**, slice the multicolour plate, and export the G-code. Open the HTML report in your browser to see the pieces or why conversion was skipped or failed.
+4. Slice your multicolour plate, and export the G-code. You can open the HTML report if you want to see the pieces or why conversion was skipped or failed.
 
 To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Edit the JSON file to save your settings. Append `--set allow_plates=false --set extra_filament_percent=10` to the command to override those settings for that run.
 
