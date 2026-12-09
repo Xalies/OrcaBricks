@@ -25,8 +25,9 @@ def main():
         temporary_path = Path(staging.name)
     try:
         with ZipFile(temporary_path, "w", compression=ZIP_DEFLATED) as archive:
-            archive.write(root / "standalone" / "README.txt", "README.txt")
+            archive.write(root / ".github" / "release" / "README.txt", "README.txt")
             archive.write(script, script.name)
+            archive.write(root / "OrcaBricks-Configuration.cmd", "OrcaBricks-Configuration.cmd")
             archive.writestr("OrcaBricks-settings.json", json.dumps(DEFAULTS, indent=2) + "\n")
             archive.writestr("OrcaBricks-config.html", render_config_page(standalone=True))
             archive.write(root / "LICENSE", "LICENSE")

@@ -62,4 +62,4 @@ jobs:
           fi
 
           gh release create "$version" "$archive" --verify-tag --title "OrcaBricks $version" \
-            --notes "Download $asset for Bambu Studio, Snapmaker Orca, and other slicers that use post-processing scripts. Extract the ZIP and open README.txt for setup."
+            --notes "Download $asset for Bambu Studio, Snapmaker Orca, and other slicers that use post-processing scripts. Extract the ZIP and open README.txt for setup. On Windows, OrcaBricks-Configuration.cmd opens the settings editor."
