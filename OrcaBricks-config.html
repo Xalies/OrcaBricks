@@ -1,0 +1,636 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OrcaBricks settings</title><style>
+:root{--bg:#ffffff;--fg:#1f2328;--muted:#656d76;--card:#f6f8fa;--line:#d0d7de;--on:#2f7d4f;--field:#ffffff}
+@media (prefers-color-scheme:dark){:root{--bg:#2b2b2b;--fg:#e2e2e2;--muted:#a0a0a0;--card:#333438;--line:#46474c;--on:#5cc489;--field:#3a3a3a}}
+body{font:13px system-ui,sans-serif;margin:18px;color:var(--fg);background:var(--bg)}
+#settings-form{max-width:640px;margin-inline:auto}
+h1{margin:0 0 12px;font-size:18px}
+h3{margin:18px 0 4px;font-size:13px}p.hint{margin:0 0 8px;color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;margin:6px 0}.sub{color:var(--muted);margin:0 0 6px 26px}
+.filament-limit{max-width:360px;margin-top:12px}
+.filament-limit .row{justify-content:space-between;font-weight:600}
+.filament-limit input{display:block;width:100%;margin:0 0 4px;accent-color:var(--on)}
+.filament-limit output{font-variant-numeric:tabular-nums}
+.piece-options{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;margin-top:18px}
+.piece-options h3{margin-top:0}
+.piece-list,.size-list{border-top:1px solid var(--line)}
+.piece,.size{display:grid;align-items:center;column-gap:10px;padding:4px 6px;border-bottom:1px solid var(--line)}
+.piece{grid-template-columns:54px minmax(0,1fr) 16px;min-height:39px}
+.piece--fixed{grid-template-columns:54px minmax(0,1fr) auto}
+.size{grid-template-columns:52px minmax(0,1fr) 16px;min-height:32px}
+label.piece,.size{cursor:pointer}
+label.piece:hover,.size:hover{background:var(--card)}
+.piece:focus-within,.size:focus-within{outline:2px solid var(--on);outline-offset:-2px}
+.piece input,.piece-fixed,.size input{grid-column:3;grid-row:1;justify-self:end}
+.piece input,.size input{width:16px;height:16px;margin:0;color-scheme:light dark;accent-color:var(--on);cursor:pointer}
+.piece svg{grid-column:1;grid-row:1;width:54px;height:34px;color:var(--on);fill:currentColor}
+.piece input:not(:checked) ~ svg{color:var(--muted)}
+.piece svg .top{opacity:.34}.piece svg .front{opacity:.72}
+.plate-profile{grid-column:1;grid-row:1;justify-self:center;width:25px;height:25px;box-sizing:border-box;
+  border:1px solid currentColor;color:var(--muted);background:var(--card)}
+.plate-profile.round{border-radius:50%}
+.piece input:checked ~ .plate-profile{color:var(--on)}
+.piece-copy{grid-column:2;grid-row:1}
+.piece-copy small,.piece-fixed{display:block;color:var(--muted);font-size:12px;line-height:1.4}
+.piece-copy small strong{color:var(--fg);font-weight:600}
+.piece-fixed{white-space:nowrap}
+.size-name{grid-column:2;grid-row:1;font-weight:600;font-variant-numeric:tabular-nums}
+.footprint{--stud-pitch:min(10px, calc(52px / var(--stud-cols)), calc(24px / var(--stud-rows)));
+  grid-column:1;grid-row:1;justify-self:center;display:grid;
+  grid-template-columns:repeat(var(--stud-cols),var(--stud-pitch));grid-auto-rows:var(--stud-pitch);place-items:center;
+  color:var(--muted);background:var(--card);outline:1px solid currentColor;outline-offset:-1px}
+.footprint i{width:calc(var(--stud-pitch) * .62);aspect-ratio:1;border-radius:50%;background:currentColor}
+.size input:checked ~ .footprint{color:var(--on)}
+@media (max-width:519px){
+  .piece-options{grid-template-columns:minmax(0,1fr);gap:16px}
+  .size-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+}
+@media (max-width:300px){.size-list{grid-template-columns:minmax(0,1fr)}}
+.tuning{max-width:640px;margin-top:18px;border-block-end:1px solid var(--line)}
+.tuning details{border-block-start:1px solid var(--line)}
+.tuning summary{padding:10px 0;cursor:pointer;font-weight:600;font-size:14px}
+.tuning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;padding:4px 0 18px}
+.tuning-field{display:grid;grid-template-rows:auto auto 1fr;align-content:start;gap:6px;font-weight:500}
+.tuning-field input[type=number]{box-sizing:border-box;width:100%;max-width:156px;min-height:36px;
+  font:inherit;font-variant-numeric:tabular-nums}
+.tuning-field small{color:var(--muted);font-size:12px;font-weight:400;line-height:1.4}
+@media (max-width:430px){.tuning-grid{grid-template-columns:1fr;gap:12px}}
+input[type=number],select{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:3px 5px}
+button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+#last-preview{margin:0;flex:none}
+#last-preview:disabled{color:var(--muted);cursor:default}
+.preview-controls{flex-wrap:wrap;margin:12px 0}
+#preview-source{color:var(--muted);overflow-wrap:anywhere}
+#preview-pieces{max-width:640px;padding:0;margin:0 0 12px;list-style:none;border-bottom:1px solid var(--line)}
+#preview-pieces li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;
+  padding:8px 0;border-top:1px solid var(--line);line-height:1.4}
+#preview-pieces li span:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
+#s{margin-left:10px;color:var(--muted)}
+#settings-fields{min-width:0;margin:0;padding:0;border:0}
+.standalone{max-width:760px;margin:32px auto;padding:0 20px 32px;font-size:14px;color-scheme:light dark}
+.standalone #settings-form,.standalone .tuning{max-width:none}
+.standalone .settings-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:8px}
+.standalone h1{font-size:24px;margin:0}
+.standalone h3{font-size:14px}
+#file-actions:not([hidden]){display:flex;flex-wrap:wrap;gap:8px}
+.standalone #file-actions button{min-height:40px;margin:0;padding:6px 12px;border-radius:4px;font-family:inherit;font-size:inherit}
+.standalone #save{color:var(--bg);background:var(--fg);border-color:var(--fg);font-weight:600}
+.standalone #file-actions button:disabled{opacity:.55;cursor:default}
+.standalone #file-actions button:not(:disabled):hover{filter:brightness(.88)}
+.standalone .preview-controls{display:none}
+.standalone #settings-scope{line-height:1.5;overflow-wrap:anywhere}
+.standalone #s{display:block;margin:0 0 18px;overflow-wrap:anywhere}
+.standalone .row input[type=checkbox]{accent-color:var(--on)}
+.standalone .piece,.standalone .size{min-height:44px}
+@media (min-width:650px){
+  .standalone .tower-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px;align-content:start}
+  .standalone .tower-layout{grid-column:2;grid-row:1 / span 2}
+  .standalone .tower-layout h3{margin-top:0}
+}
+@media (min-width:520px){
+  .standalone .piece-options>div{display:flex;flex-direction:column}
+  .standalone .piece-list,.standalone .size-list{flex:1;display:grid;grid-auto-rows:1fr}
+}
+@media (max-width:600px){
+  .standalone{margin-top:20px;padding-inline:16px}
+  .standalone #file-actions button,.standalone .tuning-field input{min-height:44px}
+}
+</style></head><body class="standalone">
+<form id="settings-form" novalidate>
+<header class="settings-header">
+<h1>OrcaBricks settings</h1>
+<div id="file-actions" hidden>
+  <button type="button" id="open-config">Open JSON</button>
+  <button type="button" id="reset-settings" title="Restore defaults">Reset</button>
+</div>
+</header>
+<p id="settings-scope" class="hint" hidden></p>
+<fieldset id="settings-fields" aria-label="Brick tower options">
+<div class="tower-settings">
+<div>
+<label class="row"><input type="checkbox" id="enabled"> <b>Build bricks from the prime tower</b></label>
+<label class="row"><input type="checkbox" id="allow_mixed_materials"> Allow mixed materials</label>
+<p class="sub">Off: the normal tower is kept when the print mixes filaments that may not stick to each other (for example PLA + PETG, or soluble supports).</p>
+
+<div class="row preview-controls">
+ <button type="button" id="last-preview" aria-controls="preview-pieces" aria-describedby="preview-source" aria-expanded="false" disabled>Last brick preview</button>
+ <span id="preview-source">Export G-code with OrcaBricks enabled to see a preview here.</span>
+</div>
+<ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
+</div>
+
+<div class="tower-layout">
+<h3>Tower layout</h3>
+<label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
+<p class="sub" id="size-order-hint">Favour smaller pieces when layouts cover the same space, and try smaller sizes first when replacing scaffold.</p>
+<label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
+<p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
+<label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
+<p class="sub">Rotation needs a gap between levels and can use more filament for support.</p>
+</div>
+<div class="filament-limit">
+  <div class="row"><label for="extra_filament_percent">Extra filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
+  <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
+  <p class="hint" id="extra-filament-hint">Maximum extra for the whole tower, as a percentage of the stock tower. Auto uses the default planning rules.</p>
+</div>
+</div>
+
+<div class="piece-options">
+<div>
+<h3 id="piece-types">Piece types</h3>
+<p class="hint" id="piece-hint">Choose which pieces the tower can use.</p>
+<div class="piece-list" role="group" aria-labelledby="piece-types" aria-describedby="piece-hint">
+ <div class="piece piece--fixed">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 18H55V36H9Z"/><path d="M55 18L69 10V28L55 36Z"/>
+   <path class="top" d="M9 18L23 10H69L55 18Z"/>
+   <path d="M23 11H35V14A6 2.5 0 0 1 23 14Z M45 11H57V14A6 2.5 0 0 1 45 14Z"/>
+   <ellipse class="front" cx="29" cy="11" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
+  </svg>
+  <div class="piece-copy"><b>Brick</b><small>Full-height fallback.</small></div>
+  <span class="piece-fixed">Always on</span>
+ </div>
+ <label class="piece">
+  <input type="checkbox" id="allow_medium_bricks" aria-labelledby="medium-name" aria-describedby="medium-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 24H55V36H9Z"/><path d="M55 24L69 16V28L55 36Z"/>
+   <path class="top" d="M9 24L23 16H69L55 24Z"/>
+   <path d="M23 17H35V20A6 2.5 0 0 1 23 20Z M45 17H57V20A6 2.5 0 0 1 45 20Z"/>
+   <ellipse class="front" cx="29" cy="17" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="17" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="medium-name">Medium brick</b><small id="medium-desc">Two plates tall.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_plates" aria-labelledby="plate-name" aria-describedby="plate-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 30H55V36H9Z"/><path d="M55 30L69 22V28L55 36Z"/>
+   <path class="top" d="M9 30L23 22H69L55 30Z"/>
+   <path d="M23 23H35V26A6 2.5 0 0 1 23 26Z M45 23H57V26A6 2.5 0 0 1 45 26Z"/>
+   <ellipse class="front" cx="29" cy="23" rx="6" ry="2.5"/><ellipse class="front" cx="51" cy="23" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="plate-name">Plate</b><small id="plate-desc">Thin and studded.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_tiles" aria-labelledby="tile-name" aria-describedby="tile-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 30H55V36H9Z"/><path d="M55 30L69 22V28L55 36Z"/>
+   <path class="top" d="M9 30L23 22H69L55 30Z"/>
+  </svg>
+  <span class="piece-copy"><b id="tile-name">Tile</b><small id="tile-desc"><strong>Top level only.</strong> Requires plates.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_slopes" aria-labelledby="slope-name" aria-describedby="slope-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 36V32L23 18H55V36Z"/><path d="M55 18L69 10V28L55 36Z"/>
+   <path opacity=".48" d="M9 32L23 24L37 10L23 18Z"/><path class="top" d="M23 18L37 10H69L55 18Z"/>
+   <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="slope-name">45&deg; slope</b><small id="slope-desc"><strong>Top level only.</strong></small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_round" aria-labelledby="round-name" aria-describedby="round-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M19 11A20 7 0 0 0 59 11V29A20 7 0 0 1 19 29Z"/>
+   <ellipse class="top" cx="39" cy="11" rx="20" ry="7"/>
+   <path d="M33 6H45V9A6 2.5 0 0 1 33 9Z"/><ellipse class="front" cx="39" cy="6" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Matching small rounds can stack on circular spacer caps.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_4x4_plates" aria-labelledby="large-plate-name" aria-describedby="large-plate-desc">
+  <span class="plate-profile" aria-hidden="true"></span>
+  <span class="piece-copy"><b id="large-plate-name">4×4 plate</b><small id="large-plate-desc"><strong>Top level only.</strong> Requires plates.</small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_round_4x4_plates" aria-labelledby="large-round-name" aria-describedby="large-round-desc">
+  <span class="plate-profile round" aria-hidden="true"></span>
+  <span class="piece-copy"><b id="large-round-name">Round 4×4 plate</b><small id="large-round-desc"><strong>Top level only.</strong> Requires plates. 12 studs.</small></span>
+ </label>
+</div>
+</div>
+
+<div>
+<h3 id="size-title">Piece sizes</h3>
+<p class="hint" id="size-hint">Choose at least one size.</p>
+<div class="size-list" id="sizes" role="group" aria-labelledby="size-title" aria-describedby="size-hint"></div>
+</div>
+</div>
+
+<div class="tuning">
+  <details open>
+    <summary>Breakaway</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Gap between levels (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Extra clearance around studs (mm)<input type="number" min="0" step="0.01" id="spacer_stud_relief" required><small>Added per side to help the spacer release.</small></label>
+      <label class="tuning-field">Base spacer clearance (mm)<input type="number" min="0" step="0.01" id="spacer_clearance" required></label>
+      <label class="tuning-field">Extra gap below capped spacer (mm)<input type="number" min="0" step="0.01" id="capped_stud_lift" required><small>Scales down when the breakaway gap is below 0.30 mm.</small></label>
+      <label class="tuning-field">Spacer density<input type="number" min="0.05" max="1" step="0.01" id="spacer_density" required><small>0.25 = 25%. Purge can raise the density.</small></label>
+      <label class="tuning-field">Spacer contact density<input type="number" min="0.05" max="1" step="0.01" id="spacer_interface_density" required><small>Density at the first and last spacer layers.</small></label>
+    </div>
+  </details>
+  <details>
+    <summary>Studs and sockets</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Stud diameter (mm)<input type="number" step="0.01" id="stud_diameter" required></label>
+      <label class="tuning-field">Stud height (mm)<input type="number" min="0.2" max="3" step="0.01" id="stud_height" required></label>
+      <label class="tuning-field">Stud tip radius (mm)<input type="number" min="0" max="1" step="0.01" id="stud_tip_radius" required></label>
+      <label class="tuning-field">Stud fit clearance (mm)<input type="number" step="0.01" id="stud_clearance" required></label>
+      <label class="tuning-field">Socket depth (mm)<input type="number" min="0.1" max="3" step="0.01" id="socket_depth" required></label>
+      <label class="tuning-field">Socket entrance layers<input type="number" min="0" step="1" id="socket_entry_layers" required><small>0 turns off the dedicated entrance layers.</small></label>
+      <label class="tuning-field">Extra bottom socket opening (mm)<input type="number" min="0" step="0.01" id="socket_mouth_relief" required><small>Added to the profile's elephant foot compensation.</small></label>
+      <label class="tuning-field">Top deck thickness (mm)<input type="number" min="0.1" max="3" step="0.01" id="deck_thickness" required></label>
+    </div>
+  </details>
+  <details>
+    <summary>Fill and support</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
+      <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
+      <label class="tuning-field">Extra filament for replacing scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>How much extra filament can be used to turn support into bricks. The overall filament limit still applies.</small></label>
+      <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
+    </div>
+  </details>
+  <details>
+    <summary>Print and travel</summary>
+    <div class="tuning-grid">
+      <label class="tuning-field">Line width (mm)<input type="number" step="0.01" id="line_width" required></label>
+      <label class="tuning-field">Minimum brim loops<input type="number" step="1" id="brim_loops" required></label>
+      <label class="tuning-field">Brick speed (mm/s)<input type="number" step="0.1" id="brick_speed" required></label>
+      <label class="tuning-field">First layer speed (mm/s)<input type="number" step="0.1" id="first_layer_speed" required></label>
+      <label class="tuning-field">Bridge and cap speed (mm/s)<input type="number" min="0" step="0.1" id="bridge_speed" required><small>Also caps socket entrance speed. 0 uses first layer speed.</small></label>
+      <label class="tuning-field">Max purge speed (mm/s)<input type="number" min="1" step="0.1" id="max_purge_speed" required></label>
+      <label class="tuning-field">Fallback travel speed (mm/s)<input type="number" min="1" step="0.1" id="travel_speed" required><small>Used when the sliced file gives no travel speed.</small></label>
+      <label class="tuning-field">Lift above printed bricks (mm)<input type="number" min="0.01" step="0.01" id="z_lift" required></label>
+      <label class="tuning-field">Gap between bricks (mm)<input type="number" min="0" step="0.01" id="brick_gap" required></label>
+      <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>Use when there is room around the tower.</small></label>
+    </div>
+  </details>
+</div>
+</fieldset>
+<button type="button" id="save" disabled>Save</button><span id="s" role="status"></span>
+</form>
+<script>
+const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.09, "stud_diameter": 4.8, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "z_lift": 0.6};
+const lastPreview = null;
+if (lastPreview) {
+  const [filename, levels] = lastPreview;
+  const button = document.getElementById('last-preview');
+  const list = document.getElementById('preview-pieces');
+  document.getElementById('preview-source').textContent = filename || 'Last successful brick plan';
+  for (const [level, pieces] of levels) {
+    const row = document.createElement('li');
+    const number = document.createElement('span');
+    const names = document.createElement('span');
+    number.textContent = `Level ${level}`;
+    names.textContent = pieces.join(', ');
+    row.append(number, names);
+    list.appendChild(row);
+  }
+  button.disabled = false;
+  button.addEventListener('click', () => {
+    list.hidden = !list.hidden;
+    button.setAttribute('aria-expanded', String(!list.hidden));
+  });
+}
+const SIZES = ["2x4","2x3","2x2","1x4","1x3","1x2","1x1"];
+const ids = Object.keys(D);
+const host = window.orca;
+const standalone = document.body.classList.contains('standalone');
+const form = document.getElementById('settings-form');
+const save = document.getElementById('save');
+const status = document.getElementById('s');
+const scopeNote = document.getElementById('settings-scope');
+const box = document.getElementById('sizes');
+const extraFilament = document.getElementById('extra_filament_percent');
+const extraFilamentValue = document.getElementById('extra-filament-value');
+let saved = {};
+let savedSizes = [];
+let loaded = false;
+let pendingSave = null;
+let saveTimer;
+
+function parseConfig(config) {
+  const value = typeof config === 'string' ? JSON.parse(config || '{}') : config;
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function parseSizeList(value) {
+  const sizes = new Set();
+  for (const entry of String(value).replace(/\s*([xX*])\s*/g, 'x').split(/[,;\s]+/)) {
+    const match = /^(\d+)x(\d+)$/.exec(entry);
+    if (!match) continue;
+    const a = Number(match[1]), b = Number(match[2]);
+    const rows = Math.min(a, b), columns = Math.max(a, b);
+    const size = `${rows}x${columns}`;
+    if (size === '1x6' || size === '2x6') continue;
+    if (rows >= 1 && rows <= 8 && columns <= 16) sizes.add(size);
+  }
+  return [...sizes];
+}
+
+function fillSizes() {
+  box.replaceChildren();
+  for (const size of new Set([...SIZES, ...savedSizes])) {
+    const [rows, columns] = size.split('x').map(Number);
+    const label = document.createElement('label');
+    label.className = 'size';
+    label.innerHTML = `<input type="checkbox" data-size="${size}">
+      <span class="footprint" aria-hidden="true" style="--stud-cols:${columns};--stud-rows:${rows}">${'<i></i>'.repeat(rows * columns)}</span>
+      <span class="size-name">${rows}&times;${columns}</span>`;
+    label.firstElementChild.checked = savedSizes.includes(size);
+    box.appendChild(label);
+  }
+}
+box.addEventListener('change', e => {
+  if (!box.querySelector(':checked')) e.target.checked = true;
+});
+
+function settingEnabled(value) {
+  return /^(1|true|yes|on)$/i.test(String(value).trim());
+}
+
+function legacyFinishEnabled(config) {
+  return !Object.hasOwn(config, 'finish_last_brick') || settingEnabled(config.finish_last_brick);
+}
+
+function validNumber(input) {
+  const validity = input.validity;
+  // The arrow increment still allows finer values to be entered or loaded.
+  return Number.isFinite(input.valueAsNumber) && !validity.rangeUnderflow && !validity.rangeOverflow
+    && (input.step !== '1' || !validity.stepMismatch);
+}
+
+function showExtraFilament() {
+  const value = extraFilament.valueAsNumber;
+  const text = value < 0 ? 'Auto' : `${value}%`;
+  extraFilamentValue.value = text;
+  extraFilament.setAttribute('aria-valuetext', text);
+}
+extraFilament.addEventListener('input', showExtraFilament);
+
+function fill(config) {
+  saved = config;
+  const hasLegacyFinish = Object.hasOwn(config, 'finish_last_brick') || Object.hasOwn(config, 'extra_finish_visits');
+  for (const key of ids) {
+    const el = document.getElementById(key);
+    if (!el) continue;
+    const value = Object.hasOwn(config, key) ? config[key]
+      : key === 'finish_top_block' && hasLegacyFinish
+        ? legacyFinishEnabled(config) && settingEnabled(config.extra_finish_visits)
+        : D[key];
+    if (el === extraFilament) {
+      const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
+      el.value = Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : -1;
+      showExtraFilament();
+    } else if (el.type === 'checkbox') {
+      el.checked = settingEnabled(value);
+    } else {
+      el.value = value;
+      if (el.type === 'number' && !validNumber(el)) el.value = D[key];
+    }
+  }
+  savedSizes = parseSizeList(config.brick_sizes ?? D.brick_sizes);
+  if (!savedSizes.length) savedSizes = ['2x4'];
+  fillSizes();
+}
+
+function read() {
+  const config = {...saved};
+  for (const key of ids) {
+    const el = document.getElementById(key);
+    if (!el) continue;
+    if (el === extraFilament) config[key] = el.valueAsNumber < 0 ? null : el.valueAsNumber;
+    else if (el.type === 'checkbox') config[key] = el.checked;
+    else if (el.type === 'number') config[key] = el.valueAsNumber;
+    else config[key] = el.value;
+  }
+  // Keep an old explicit last-purge cutoff when the user leaves finishing off.
+  if (!config.finish_top_block && !Object.hasOwn(saved, 'finish_top_block') && !legacyFinishEnabled(saved))
+    delete config.finish_top_block;
+  else
+    delete config.finish_last_brick;
+  delete config.extra_finish_visits;
+  delete config.solid_spacer_cap;
+  delete config.brick_style;
+  delete config.minimum_inner_fill;
+  delete config.socket_fill_density;
+  const selected = new Set([...box.querySelectorAll(':checked')].map(el => el.dataset.size));
+  config.brick_sizes = [...new Set([...savedSizes, ...selected])].filter(size => selected.has(size)).join(',');
+  return config;
+}
+
+function updateSaveButton() {
+  const context = host?.getContext?.() ?? {};
+  const preset = context.scope === 'preset';
+  save.disabled = !loaded || pendingSave !== null || context.readOnly === true;
+  save.textContent = preset ? 'Apply to preset' : 'Save';
+  if (context.readOnly) {
+    scopeNote.textContent = 'This preset is read-only. Use an editable Process preset or set defaults under Plugins.';
+  } else if (preset) {
+    scopeNote.textContent = 'Apply changes here, then save the Process preset in OrcaSlicer to keep them after a restart.';
+  } else if (context.scope === 'global') {
+    scopeNote.textContent = 'Settings saved here become OrcaBricks defaults.';
+  } else {
+    scopeNote.textContent = '';
+  }
+  scopeNote.hidden = !scopeNote.textContent;
+}
+
+function sameSettings(a, b) {
+  return ids.every(key => a[key] === b[key]);
+}
+
+function finishSaving(message) {
+  clearTimeout(saveTimer);
+  pendingSave = null;
+  updateSaveButton();
+  status.textContent = message;
+}
+
+function receiveConfig(raw) {
+  let config;
+  try {
+    config = parseConfig(raw);
+  } catch {
+    if (!loaded) status.textContent = 'Could not load saved settings.';
+    return;
+  }
+  if (pendingSave === null) {
+    fill(config);
+    loaded = true;
+    updateSaveButton();
+    return;
+  }
+  // The host echoes the configuration after it accepts it.
+  if (!sameSettings(config, pendingSave)) return;
+  const latestEditsIncluded = sameSettings(read(), pendingSave);
+  saved = config;
+  savedSizes = parseSizeList(config.brick_sizes);
+  const preset = host.getContext?.()?.scope === 'preset';
+  finishSaving(latestEditsIncluded ? (preset ? 'Applied to preset' : 'Saved') : 'Apply your latest edits when ready.');
+}
+
+function checkedConfig() {
+  const invalid = [...form.querySelectorAll('input[type=number]')].find(el => !validNumber(el));
+  if (!invalid) return read();
+  const section = invalid.closest('details');
+  if (section) section.open = true;
+  status.textContent = 'Check the highlighted value.';
+  invalid.reportValidity();
+  return null;
+}
+
+function useConfigFiles() {
+  const actions = document.getElementById('file-actions');
+  const fields = document.getElementById('settings-fields');
+  const open = document.getElementById('open-config');
+  const reset = document.getElementById('reset-settings');
+  const localEditor = document.body.classList.contains('local-editor');
+  const supported = localEditor || typeof window.showOpenFilePicker === 'function';
+  let selected = null;
+
+  function setBusy(busy) {
+    open.disabled = busy || !supported;
+    fields.disabled = reset.disabled = save.disabled = busy || selected === null;
+  }
+
+  function showFile(file) {
+    const config = JSON.parse(file.source);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+    fill(config);
+    selected = file;
+    scopeNote.textContent = `Editing ${file.name}. Save changes to update this file.`;
+    status.textContent = '';
+  }
+
+  async function loadLocalFile() {
+    setBusy(true);
+    status.textContent = 'Loading settings…';
+    try {
+      const response = await fetch('settings');
+      if (!response.ok) throw new Error();
+      showFile({source: await response.text(), etag: response.headers.get('ETag'),
+        name: decodeURIComponent(response.headers.get('X-OrcaBricks-Config-Name'))});
+    } catch {
+      status.textContent = 'Could not open settings. Check the JSON file and reload.';
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  actions.append(save);
+  actions.hidden = false;
+  save.textContent = 'Save changes';
+  if (!localEditor) {
+    scopeNote.textContent = supported ? 'Open the JSON file your post-processing command uses with --config.'
+      : 'Open this page in Chrome or Edge to edit a local settings file.';
+  }
+  scopeNote.hidden = false;
+  scopeNote.after(status);
+  fill({});
+  setBusy(false);
+
+  async function pickFile() {
+    setBusy(true);
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        id: 'orcabricks-settings',
+        types: [{description: 'JSON settings', accept: {'application/json': ['.json']}}],
+      });
+      showFile({handle, source: await (await handle.getFile()).text(), name: handle.name});
+    } catch (error) {
+      if (error.name === 'SecurityError') {
+        status.textContent = 'This browser blocked file access. Try opening the page directly in Chrome or Edge.';
+      } else if (error.name !== 'AbortError') {
+        status.textContent = 'Could not open this file. Choose an OrcaBricks settings JSON file.';
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  open.addEventListener('click', localEditor ? loadLocalFile : pickFile);
+  if (localEditor) {
+    open.textContent = 'Reload JSON';
+    loadLocalFile();
+  }
+
+  reset.addEventListener('click', () => {
+    fill({});
+    status.textContent = 'Defaults restored. Save changes to update the file.';
+  });
+
+  save.addEventListener('click', async () => {
+    const config = checkedConfig();
+    if (!config) return;
+    const {handle, source, etag, name} = selected;
+    const json = JSON.stringify(config, null, 2) + '\n';
+    setBusy(true);
+    status.textContent = 'Saving…';
+    let stream;
+    try {
+      if (localEditor) {
+        const response = await fetch('settings', {method: 'PUT', body: json,
+          headers: {'Content-Type': 'application/json', 'If-Match': etag}});
+        if (response.status === 409) {
+          status.textContent = 'The file changed on disk. Reload it before saving.';
+          return;
+        }
+        if (!response.ok) throw new Error();
+        selected.etag = response.headers.get('ETag');
+      } else {
+        stream = await handle.createWritable({mode: 'exclusive'});
+        // Keep edits made outside this page since the file was opened.
+        if (await (await handle.getFile()).text() !== source) {
+          await stream.abort();
+          status.textContent = 'The file changed on disk. Open it again before saving.';
+          return;
+        }
+        await stream.write(json);
+        await stream.close();
+      }
+      selected.source = json;
+      saved = config;
+      savedSizes = parseSizeList(config.brick_sizes);
+      status.textContent = `Saved ${name}.`;
+    } catch (error) {
+      if (stream) await stream.abort().catch(() => {});
+      status.textContent = error.name === 'NotAllowedError'
+        ? 'Could not save. Allow file changes when the browser asks, then try again.'
+        : 'Could not save the settings file. Check that it is accessible and try again.';
+    } finally {
+      setBusy(false);
+    }
+  });
+
+}
+
+if (standalone) {
+  useConfigFiles();
+} else if (typeof host?.onConfig === 'function') {
+  host.onConfig(receiveConfig);
+} else if (typeof host?.getConfig === 'function') {
+  Promise.resolve().then(() => host.getConfig()).then(receiveConfig)
+    .catch(() => { status.textContent = 'Could not load saved settings.'; });
+} else {
+  status.textContent = 'OrcaSlicer settings are unavailable.';
+}
+
+form.addEventListener('input', () => { status.textContent = ''; });
+// OrcaSlicer's configuration iframe allows scripts but blocks form submission.
+if (!standalone) save.addEventListener('click', () => {
+  if (save.disabled) return;
+  const config = checkedConfig();
+  if (!config) return;
+  pendingSave = config;
+  updateSaveButton();
+  status.textContent = 'Saving…';
+  saveTimer = setTimeout(() => finishSaving('OrcaSlicer did not confirm the save. Check the dialog for errors.'), 5000);
+  try {
+    host.saveConfig(config);
+    if (typeof host.onConfig !== 'function')
+      finishSaving('Save requested. Reopen the settings to verify.');
+  } catch {
+    finishSaving('Could not save settings.');
+  }
+});
+</script></body></html>

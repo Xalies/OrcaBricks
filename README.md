@@ -31,17 +31,20 @@ Use **Extra filament** to cap filament above the stock tower or leave it on **Au
 
 Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
 
-1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and [OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
-2. In **Prepare** turn on **Advanced**, Open **Others** tab and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
-3. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
+1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and the [default OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
+2. On Windows, save [OrcaBricks-open-settings.cmd](OrcaBricks-open-settings.cmd) in that folder and double-click it. It opens your browser with `OrcaBricks-settings.json` loaded. Click **Save changes** to update the file in place. On macOS or Linux, run `python3 OrcaBricks_any.py --edit-config` from the script folder.
+3. In **Prepare**, turn on **Advanced**, open **Others**, and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
+4. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
 
    ~~~text
    "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
    ~~~
 
-4. Slice your multicolour plate, and print or export the G-code. You can open the HTML report if you want to see the pieces or why conversion was skipped or failed. Slicers may not show the process g-code on the bed
+5. Slice your multicolour plate, then print or export the G-code. Open `OrcaBricks-preview.html` to see the pieces or why conversion was skipped or failed. Some slicers keep showing the stock tower in their built-in preview.
 
-To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Edit the JSON file to save your settings. Append `--set allow_plates=false --set extra_filament_percent=10` to the command to override those settings for that run.
+Keep the launcher window open while editing. If you use a custom JSON path, launch the editor with `--edit-config --config "path/to/settings.json"`.
+
+For direct browser editing, open [OrcaBricks-config.html](OrcaBricks-config.html) in Chrome or Edge and use **Open JSON** to select a settings file.
 
 ## Piece reference
 
@@ -101,6 +104,8 @@ If OrcaBricks skips the conversion or runs into an error, it keeps the original 
 
 ### Run on an exported G-code file
 
+To find your Python path, run `py -3 -c "import sys; print(sys.executable)"` on Windows or `python3 -c "import sys; print(sys.executable)"` on macOS or Linux. Append `--set allow_plates=false --set extra_filament_percent=10` to override individual settings for that run.
+
 You can also run the script yourself on a plain `.gcode` export. From the folder containing the script and settings file, run the command below with your G-code filename.
 
 ```text
@@ -108,6 +113,20 @@ python OrcaBricks_any.py input.gcode -o output.gcode --config OrcaBricks-setting
 ```
 
 `-o` writes a separate G-code file on success. `--preview` saves either the brick preview or the failure report, so the HTML reflects the latest attempt.
+
+### Update the standalone settings page
+
+When changing the shared settings form or its defaults, regenerate the downloadable HTML from the repository root.
+
+```text
+python -c "from pathlib import Path; from OrcaBricks_any import render_config_page; Path('OrcaBricks-config.html').write_text(render_config_page(standalone=True), encoding='utf-8')"
+```
+
+### Make a GitHub release
+
+Set the same version in the plugin metadata and `PLUGIN_VERSION` in `OrcaBricks_any.py`. With the workflow on the default branch, go to **Actions → Release OrcaBricks → Run workflow**. It builds `OrcaBricks-<version>.zip` and publishes it under the script version as the tag. For example, `0.7.1` publishes `OrcaBricks-0.7.1.zip` under tag `0.7.1`.
+
+Run `python build_release.py` to build the same ZIP locally in `dist/`.
 
 ## License
 

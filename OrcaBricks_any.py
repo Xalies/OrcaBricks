@@ -3296,10 +3296,48 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
   padding:8px 0;border-top:1px solid var(--line);line-height:1.4}
 #preview-pieces li span:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
 #s{margin-left:10px;color:var(--muted)}
-</style></head><body>
+#settings-fields{min-width:0;margin:0;padding:0;border:0}
+.standalone{max-width:760px;margin:32px auto;padding:0 20px 32px;font-size:14px;color-scheme:light dark}
+.standalone #settings-form,.standalone .tuning{max-width:none}
+.standalone .settings-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:8px}
+.standalone h1{font-size:24px;margin:0}
+.standalone h3{font-size:14px}
+#file-actions:not([hidden]){display:flex;flex-wrap:wrap;gap:8px}
+.standalone #file-actions button{min-height:40px;margin:0;padding:6px 12px;border-radius:4px;font-family:inherit;font-size:inherit}
+.standalone #save{color:var(--bg);background:var(--fg);border-color:var(--fg);font-weight:600}
+.standalone #file-actions button:disabled{opacity:.55;cursor:default}
+.standalone #file-actions button:not(:disabled):hover{filter:brightness(.88)}
+.standalone .preview-controls{display:none}
+.standalone #settings-scope{line-height:1.5;overflow-wrap:anywhere}
+.standalone #s{display:block;margin:0 0 18px;overflow-wrap:anywhere}
+.standalone .row input[type=checkbox]{accent-color:var(--on)}
+.standalone .piece,.standalone .size{min-height:44px}
+@media (min-width:650px){
+  .standalone .tower-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px;align-content:start}
+  .standalone .tower-layout{grid-column:2;grid-row:1 / span 2}
+  .standalone .tower-layout h3{margin-top:0}
+}
+@media (min-width:520px){
+  .standalone .piece-options>div{display:flex;flex-direction:column}
+  .standalone .piece-list,.standalone .size-list{flex:1;display:grid;grid-auto-rows:1fr}
+}
+@media (max-width:600px){
+  .standalone{margin-top:20px;padding-inline:16px}
+  .standalone #file-actions button,.standalone .tuning-field input{min-height:44px}
+}
+</style></head><body class="__PAGE_CLASS__">
 <form id="settings-form" novalidate>
+<header class="settings-header">
 <h1>OrcaBricks settings</h1>
+<div id="file-actions" hidden>
+  <button type="button" id="open-config">Open JSON</button>
+  <button type="button" id="reset-settings" title="Restore defaults">Reset</button>
+</div>
+</header>
 <p id="settings-scope" class="hint" hidden></p>
+<fieldset id="settings-fields" aria-label="Brick tower options">
+<div class="tower-settings">
+<div>
 <label class="row"><input type="checkbox" id="enabled"> <b>Build bricks from the prime tower</b></label>
 <label class="row"><input type="checkbox" id="allow_mixed_materials"> Allow mixed materials</label>
 <p class="sub">Off: the normal tower is kept when the print mixes filaments that may not stick to each other (for example PLA + PETG, or soluble supports).</p>
@@ -3309,7 +3347,9 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
  <span id="preview-source">Export G-code with OrcaBricks enabled to see a preview here.</span>
 </div>
 <ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
+</div>
 
+<div class="tower-layout">
 <h3>Tower layout</h3>
 <label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
 <p class="sub" id="size-order-hint">Favour smaller pieces when layouts cover the same space, and try smaller sizes first when replacing scaffold.</p>
@@ -3317,10 +3357,12 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
 <p class="sub">Rotation needs a gap between levels and can use more filament for support.</p>
+</div>
 <div class="filament-limit">
   <div class="row"><label for="extra_filament_percent">Extra filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
   <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
   <p class="hint" id="extra-filament-hint">Maximum extra for the whole tower, as a percentage of the stock tower. Auto uses the default planning rules.</p>
+</div>
 </div>
 
 <div class="piece-options">
@@ -3434,6 +3476,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
     <div class="tuning-grid">
       <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
       <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
+      <label class="tuning-field">Extra filament for replacing scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>How much extra filament can be used to turn support into bricks. The overall filament limit still applies.</small></label>
       <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
     </div>
   </details>
@@ -3453,6 +3496,7 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
     </div>
   </details>
 </div>
+</fieldset>
 <button type="button" id="save" disabled>Save</button><span id="s" role="status"></span>
 </form>
 <script>
@@ -3481,6 +3525,7 @@ if (lastPreview) {
 const SIZES = ["2x4","2x3","2x2","1x4","1x3","1x2","1x1"];
 const ids = Object.keys(D);
 const host = window.orca;
+const standalone = document.body.classList.contains('standalone');
 const form = document.getElementById('settings-form');
 const save = document.getElementById('save');
 const status = document.getElementById('s');
@@ -3655,7 +3700,144 @@ function receiveConfig(raw) {
   finishSaving(latestEditsIncluded ? (preset ? 'Applied to preset' : 'Saved') : 'Apply your latest edits when ready.');
 }
 
-if (typeof host?.onConfig === 'function') {
+function checkedConfig() {
+  const invalid = [...form.querySelectorAll('input[type=number]')].find(el => !validNumber(el));
+  if (!invalid) return read();
+  const section = invalid.closest('details');
+  if (section) section.open = true;
+  status.textContent = 'Check the highlighted value.';
+  invalid.reportValidity();
+  return null;
+}
+
+function useConfigFiles() {
+  const actions = document.getElementById('file-actions');
+  const fields = document.getElementById('settings-fields');
+  const open = document.getElementById('open-config');
+  const reset = document.getElementById('reset-settings');
+  const localEditor = document.body.classList.contains('local-editor');
+  const supported = localEditor || typeof window.showOpenFilePicker === 'function';
+  let selected = null;
+
+  function setBusy(busy) {
+    open.disabled = busy || !supported;
+    fields.disabled = reset.disabled = save.disabled = busy || selected === null;
+  }
+
+  function showFile(file) {
+    const config = JSON.parse(file.source);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+    fill(config);
+    selected = file;
+    scopeNote.textContent = `Editing ${file.name}. Save changes to update this file.`;
+    status.textContent = '';
+  }
+
+  async function loadLocalFile() {
+    setBusy(true);
+    status.textContent = 'Loading settings…';
+    try {
+      const response = await fetch('settings');
+      if (!response.ok) throw new Error();
+      showFile({source: await response.text(), etag: response.headers.get('ETag'),
+        name: decodeURIComponent(response.headers.get('X-OrcaBricks-Config-Name'))});
+    } catch {
+      status.textContent = 'Could not open settings. Check the JSON file and reload.';
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  actions.append(save);
+  actions.hidden = false;
+  save.textContent = 'Save changes';
+  if (!localEditor) {
+    scopeNote.textContent = supported ? 'Open the JSON file your post-processing command uses with --config.'
+      : 'Open this page in Chrome or Edge to edit a local settings file.';
+  }
+  scopeNote.hidden = false;
+  scopeNote.after(status);
+  fill({});
+  setBusy(false);
+
+  async function pickFile() {
+    setBusy(true);
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        id: 'orcabricks-settings',
+        types: [{description: 'JSON settings', accept: {'application/json': ['.json']}}],
+      });
+      showFile({handle, source: await (await handle.getFile()).text(), name: handle.name});
+    } catch (error) {
+      if (error.name === 'SecurityError') {
+        status.textContent = 'This browser blocked file access. Try opening the page directly in Chrome or Edge.';
+      } else if (error.name !== 'AbortError') {
+        status.textContent = 'Could not open this file. Choose an OrcaBricks settings JSON file.';
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  open.addEventListener('click', localEditor ? loadLocalFile : pickFile);
+  if (localEditor) {
+    open.textContent = 'Reload JSON';
+    loadLocalFile();
+  }
+
+  reset.addEventListener('click', () => {
+    fill({});
+    status.textContent = 'Defaults restored. Save changes to update the file.';
+  });
+
+  save.addEventListener('click', async () => {
+    const config = checkedConfig();
+    if (!config) return;
+    const {handle, source, etag, name} = selected;
+    const json = JSON.stringify(config, null, 2) + '\n';
+    setBusy(true);
+    status.textContent = 'Saving…';
+    let stream;
+    try {
+      if (localEditor) {
+        const response = await fetch('settings', {method: 'PUT', body: json,
+          headers: {'Content-Type': 'application/json', 'If-Match': etag}});
+        if (response.status === 409) {
+          status.textContent = 'The file changed on disk. Reload it before saving.';
+          return;
+        }
+        if (!response.ok) throw new Error();
+        selected.etag = response.headers.get('ETag');
+      } else {
+        stream = await handle.createWritable({mode: 'exclusive'});
+        // Keep edits made outside this page since the file was opened.
+        if (await (await handle.getFile()).text() !== source) {
+          await stream.abort();
+          status.textContent = 'The file changed on disk. Open it again before saving.';
+          return;
+        }
+        await stream.write(json);
+        await stream.close();
+      }
+      selected.source = json;
+      saved = config;
+      savedSizes = parseSizeList(config.brick_sizes);
+      status.textContent = `Saved ${name}.`;
+    } catch (error) {
+      if (stream) await stream.abort().catch(() => {});
+      status.textContent = error.name === 'NotAllowedError'
+        ? 'Could not save. Allow file changes when the browser asks, then try again.'
+        : 'Could not save the settings file. Check that it is accessible and try again.';
+    } finally {
+      setBusy(false);
+    }
+  });
+
+}
+
+if (standalone) {
+  useConfigFiles();
+} else if (typeof host?.onConfig === 'function') {
   host.onConfig(receiveConfig);
 } else if (typeof host?.getConfig === 'function') {
   Promise.resolve().then(() => host.getConfig()).then(receiveConfig)
@@ -3666,17 +3848,10 @@ if (typeof host?.onConfig === 'function') {
 
 form.addEventListener('input', () => { status.textContent = ''; });
 // OrcaSlicer's configuration iframe allows scripts but blocks form submission.
-save.addEventListener('click', () => {
+if (!standalone) save.addEventListener('click', () => {
   if (save.disabled) return;
-  const invalid = [...form.querySelectorAll('input[type=number]')].find(el => !validNumber(el));
-  if (invalid) {
-    const section = invalid.closest('details');
-    if (section) section.open = true;
-    status.textContent = 'Check the highlighted value.';
-    invalid.reportValidity();
-    return;
-  }
-  const config = read();
+  const config = checkedConfig();
+  if (!config) return;
   pendingSave = config;
   updateSaveButton();
   status.textContent = 'Saving…';
@@ -3690,6 +3865,15 @@ save.addEventListener('click', () => {
   }
 });
 </script></body></html>"""
+
+
+def render_config_page(*, standalone=False, local_editor=False, last_preview=None):
+    preview = json.dumps(last_preview).replace("<", r"\u003c")
+    page_class = "standalone" if standalone else ""
+    if local_editor:
+        page_class = "standalone local-editor"
+    return (CONFIG_HTML.replace("__PAGE_CLASS__", page_class)
+            .replace("__DEFAULTS__", json.dumps(DEFAULTS)).replace("__LAST_PREVIEW__", preview))
 
 
 def _write_atomic(path, text, *, errors="surrogateescape"):
@@ -3771,8 +3955,7 @@ if orca is not None:
             return True
 
         def get_config_ui(self):
-            preview = json.dumps(_last_brick_preview).replace("<", r"\u003c")
-            return CONFIG_HTML.replace("__DEFAULTS__", json.dumps(DEFAULTS)).replace("__LAST_PREVIEW__", preview)
+            return render_config_page(last_preview=_last_brick_preview)
 
         def _config(self):
             try:
@@ -3813,15 +3996,174 @@ def _same_file(a, b):
         return False
 
 
+def _edit_config(config_path):
+    import hashlib
+    import secrets
+    import threading
+    import webbrowser
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import quote
+
+    filename = quote(os.path.basename(config_path), safe="")
+    config_path = os.path.realpath(config_path)
+    size_limit = 1024 * 1024
+    page_path = "/" + secrets.token_urlsafe(24) + "/"
+    settings_path = page_path + "settings"
+    save_lock = threading.Lock()
+
+    def read_config():
+        with open(config_path, "rb") as f:
+            data = f.read(size_limit + 1)
+        if len(data) > size_limit:
+            raise ValueError("The settings file is too large.")
+        return data
+
+    def parse_config(text):
+        def invalid_constant(_):
+            raise ValueError("Settings must contain valid JSON.")
+
+        if not isinstance(json.loads(text, parse_constant=invalid_constant), dict):
+            raise ValueError("The settings file must contain a JSON object.")
+
+    def etag(data):
+        return '"' + hashlib.sha256(data).hexdigest() + '"'
+
+    try:
+        read_config()
+    except FileNotFoundError:
+        print(f"Settings file not found at {config_path}. Save OrcaBricks-settings.json there or use --config.", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as error:
+        print(f"Could not open the settings file. {error}", file=sys.stderr)
+        return 1
+
+    class EditorHandler(BaseHTTPRequestHandler):
+        timeout = 15
+
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, body=b"", *, mime="text/plain; charset=utf-8", version=None, settings=False):
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if status != 204:
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(body)))
+            if version is not None:
+                self.send_header("ETag", version)
+            if settings:
+                self.send_header("X-OrcaBricks-Config-Name", filename)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def check_path(self, paths):
+            if self.headers.get_all("Host") != [host]:
+                self.reply(403, b"Invalid settings editor host.")
+            elif self.path not in paths:
+                self.reply(404, b"Settings editor page not found.")
+            else:
+                return True
+            return False
+
+        def do_GET(self):
+            if not self.check_path((page_path, settings_path)):
+                return
+            if self.path == page_path:
+                page = render_config_page(standalone=True, local_editor=True)
+                self.reply(200, page.encode("utf-8"), mime="text/html; charset=utf-8")
+                return
+            try:
+                data = read_config()
+                parse_config(data.decode("utf-8-sig"))
+            except FileNotFoundError:
+                self.reply(404, b"The settings file is missing. Restore it and reload the page.")
+            except (OSError, ValueError, RecursionError):
+                self.reply(400, b"Could not read the settings file. Check that it contains a JSON object.")
+            else:
+                self.reply(200, data, mime="application/json", version=etag(data), settings=True)
+
+        def do_PUT(self):
+            if not self.check_path((settings_path,)):
+                return
+            if self.headers.get_all("Origin") != [origin]:
+                self.reply(403, b"Save settings from the local editor page.")
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+                self.reply(400, b"Invalid settings request length.")
+                return
+            length = int(lengths[0])
+            if length > size_limit:
+                self.reply(413, b"The settings file is too large.")
+                return
+            try:
+                data = self.rfile.read(length)
+                if len(data) != length:
+                    raise ValueError("Incomplete settings request.")
+                text = data.decode("utf-8")
+                parse_config(text)
+            except (OSError, ValueError, RecursionError):
+                self.reply(400, b"Could not save settings. Send a valid JSON object.")
+                return
+
+            with save_lock:
+                try:
+                    current = read_config()
+                except FileNotFoundError:
+                    self.reply(409, b"The settings file was removed. Restore it and reload the page.")
+                    return
+                except (OSError, ValueError):
+                    self.reply(409, b"The settings file cannot be read. Check the file and reload the page.")
+                    return
+                if self.headers.get_all("If-Match") != [etag(current)]:
+                    self.reply(409, b"The settings file changed on disk. Reload the page before saving.")
+                    return
+                try:
+                    _write_atomic(config_path, text)
+                except OSError:
+                    self.reply(500, b"Could not save the settings file. Check that it is writable.")
+                    return
+            self.reply(204, version=etag(data))
+
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), EditorHandler) as server:
+            host = f"127.0.0.1:{server.server_port}"
+            origin = "http://" + host
+            url = origin + page_path
+            print(f"Open {url} to edit OrcaBricks settings. Press Ctrl+C to close the editor.", flush=True)
+            try:
+                webbrowser.open(url)
+            except webbrowser.Error:
+                pass
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    except OSError as error:
+        print(f"Could not start the settings editor. {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Rewrite an OrcaSlicer prime tower into stackable bricks.")
-    ap.add_argument("gcode", help="G-code file (edited in place unless -o is given)")
+    ap.add_argument("gcode", nargs="?", help="G-code file (edited in place unless -o is given)")
     ap.add_argument("-o", "--output", help="write here instead of editing in place")
     ap.add_argument("--config", help="JSON file with settings")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override one setting")
     ap.add_argument("--preview", metavar="HTML", help="write a brick preview or failure report here")
+    ap.add_argument("--edit-config", action="store_true", help="edit the settings JSON in a local browser page")
     a = ap.parse_args(argv)
+    if a.edit_config:
+        if a.gcode or a.output or a.set or a.preview:
+            ap.error("--edit-config can only be combined with --config")
+        config = a.config or os.path.join(os.path.dirname(os.path.abspath(__file__)), "OrcaBricks-settings.json")
+        return _edit_config(config)
+    if not a.gcode:
+        ap.error("a G-code file is required unless --edit-config is used")
     if a.preview and any(_same_file(a.preview, path) for path in (a.gcode, a.output, a.config) if path):
         ap.error("--preview needs a separate path from the G-code and settings files")
 
