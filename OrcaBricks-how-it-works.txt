@@ -85,6 +85,11 @@ still happen in their original order.
 
 The planner measures an axis-aligned tower footprint from actual tower
 extrusions. It excludes stock brim and custom movements from this measurement.
+When the bricks don't fit, process_gcode retries with a larger footprint. Each
+retry must fit more studs, and the total growth including footprint_grow stays
+within MAX_AUTO_GROW (1 mm per side). growth_steps rejects sizes that leave the
+bed, enter an excluded area or come within 1 mm of model extrusions. Exports
+that fit the stock size never reach this step.
 It uses the stock print layer sequence and expects a printable tower visit
 on each layer through the last required purge. Sparse-layer towers that leave
 a gap in this sequence and rotated towers can be rejected. The mixed-material
@@ -110,24 +115,43 @@ One tower level contains one or more pieces of the same
 height and spans many actual print layers. plan_layers simulates brick body,
 socket, top deck, studs and breakaway phases. The normal body heights are
 9.6 mm for a brick, 6.4 mm for a medium brick, and 3.2 mm for a plate, before
-adding the studs. Tiles have a flat top and are a top-level option. There is
-a simple height schedule and a bounded alternative search using estimated
-purge capacity and material cost. The planner ranks tested candidates, so
+adding the studs. Tiles have a flat top and are a top-level option.
+
+Breakaway gaps and spacer caps leave the tower slightly above the model.
+fit_height sets the layer heights that bring it back. Layers with room to
+spare can go down to 70% of the slicer height, or the printer's minimum if
+that is higher. Socket layers have the least space, so a large purge can keep
+them at full height or raise them up to 15%, within the printer's maximum.
+Their target is SOCKET_FLOW_TARGET (125% flow on hidden lines). The sockets,
+studs and target brick heights are unchanged, and each still lands on a whole
+number of print layers.
+
+There is a simple height schedule and a bounded alternative search using
+estimated purge capacity and material cost. The planner ranks tested candidates, so
 there can be viable layouts outside its search.
 
 choose_brick_count builds candidates by shrinking or removing
-pieces from the starting layout while keeping consistent slots. It estimates
+pieces from each of the two level layouts. It estimates
 capacity on representative layer types and sizes each level for its purge.
 Scaffold fills regions needed to support wider pieces above. Low-purge
-levels can become scaffold only. build_plan and plan_element generate actual
+levels can become scaffold only. Scaffold closes its grid on a layer with a
+larger purge, so an occasional busy layer does not force a whole brick. build_plan and plan_element generate actual
 paths and test their capacity, which can differ from an estimate.
 
 With Prefer smaller bricks on, the planner also tries smaller packs on
 complete rectangular levels. It keeps at least the same stud coverage and
 rebuilds support below each trial before checking the purge and filament.
 
-With a solid spacer cap enabled, the planner can rotate alternate
-occupied levels and recompute support. It can try replacing part of eligible
+With a solid spacer cap enabled, levels take turns between two layouts.
+crossed_layout turns the starting layout, or packs other sizes in one
+direction, and picks the result that leaves the fewest separate columns when
+the two are stacked. turned_levels decides which levels use it. Scaffold-only
+levels count too. support_below merges the area that the level above needs,
+bridges gaps up to 1.5 mm, and cuts it into strips whose direction also
+alternates. If the crossed stack breaks a purge or filament limit that the
+straight stack can meet, build_plan keeps the straight one.
+
+The planner can also try replacing part of eligible
 scaffold-only levels with a printable brick, subject to support, purge and
 material checks. Recovery checks the largest fitting sizes by default and
 the smallest fitting sizes in smaller-piece mode. The planner also compares
@@ -171,14 +195,17 @@ height. If the stud rims have to take purge, the planner tries the order
 with fewer starts on the rims.
 
 Rectangular pieces use individual stud sockets underneath. Rectangular and
-round pieces use solid fill across the body above the sockets.
+round pieces have solid walls and a solid top deck. Above the sockets,
+fit_density chooses the lightest inner fill that takes the layer's purge,
+from MIN_BODY_DENSITY (40%) up to solid. The layers that bridge the sockets
+stay solid. 1x1 rounds are always solid.
 Upper socket entrances use supported straight paths and short socket roof
 bridges. Breakaway grids leave clearance around studs and can have a solid cap
 to carry the next piece. Scaffold has side clearance so it can separate from
 the pieces. Related code includes ring_paths, clipped_lines, socket_entry_paths,
 spacer_cross_ties, _round_piece, and scaffold_with_clearance.
 
-Defaults in 0.7.6 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
+Defaults in 0.7.9 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
 stud height, 2.3 mm socket depth, and a 0.4 mm breakaway gap. The scheduler
 caps the gap at 1.5 times the smallest print-layer thickness through the last
 purge. Slopes are a top-level option, and round pieces are tried on eligible
@@ -197,8 +224,8 @@ accounting and converts to grams for the preview. Keep volume, filament
 length and mass separate when comparing capacity or usage. The current code
 uses the first configured diameter and density for that accounting.
 
-On each layer plan_element first tries to fit the purge by adjusting available
-spacer density. If required purge exceeds nominal capacity, it can increase
+On each layer plan_element first tries to fit the purge by adjusting the
+spacer, brick body or scaffold density. If required purge exceeds nominal capacity, it can increase
 flow in selected internal paths only. INTERNAL_KINDS currently includes fill,
 socket, socket_entry_fill, spacer and scaffold. If N is required filament,
 C is nominal capacity, and I is nominal capacity on adjustable internal paths,
