@@ -23,9 +23,11 @@ Check **Activate** for **OrcaBricks Prime Tower** in the Plugins window.
 ## Settings
 
 * **This preset.** In **Others → Plugin Configuration**, click **Configure…** beside **Capabilities**. Click **Apply to preset**, then save the preset.
-* **Defaults.** In **Plugins**, select **OrcaBricks Prime Tower**, open **Config → Brick Prime Tower**, and click **Save** after editing.
+* **Defaults.** In **Plugins**, select **OrcaBricks Prime Tower**, open **Config → Brick Prime Tower**, and click **Save defaults** after editing.
 
-Use **Extra filament** to cap filament above the stock tower or leave it on **Auto**. Turn on **Prefer smaller bricks** if you’d like more small pieces where they fit.
+To reset OrcaBricks, click **Restore defaults** in **Plugins → Config**. OrcaSlicer asks for confirmation, then saves the built-in values for all four tabs. To make one preset follow your global settings again, click **Use global defaults** in that preset’s plugin settings, confirm and save the preset.
+
+Use **Extra tower filament** in **Tower** to cap how much extra filament the whole tower can use within its allowed footprint, or leave it on **Auto**. Turn on **Prefer smaller bricks** if you’d like more small pieces where they fit. Hover over a setting or tab to its control for help.
 
 ## Manual setup for OrcaSlicer forks and other slicers
 
@@ -48,7 +50,7 @@ For direct browser editing, open [OrcaBricks-config.html](OrcaBricks-config.html
 
 ## Piece reference
 
-Browse the [reference STLs and tower assembly guide](reference-pieces/) or [download all 42 pieces and nine capped spacers as a ZIP](reference-pieces/OrcaBricks-reference-pieces.zip).
+The [reference library and tower assembly guide](reference-pieces/) cover 42 pieces and nine capped spacers. Download the [STLs for printing](reference-pieces/OrcaBricks-reference-pieces.zip) or [STEP models for CAD](reference-pieces/OrcaBricks-reference-step.zip). Both use the plugin defaults of 4.98 mm studs and 5.10 mm sockets.
 
 OrcaBricks is a work in progress. Contributions are welcome.
 
@@ -66,25 +68,26 @@ The planner can use scaffold to support wider pieces above or try a taller stack
 
 Installing and activating the plugin makes **Brick Prime Tower** available to add to a Process preset. If you can’t see **Slicing Pipeline Plugin**, check that **Global** is selected and the mode switch is on **Advanced** or **Expert**. In **Others**, the section is just below **Post-processing Scripts**.
 
-**Apply to preset** applies your changes to the current preset in OrcaSlicer. Save that preset with its disk icon to keep the changes after you close OrcaSlicer. To change the plugin’s global defaults instead, use **Config → Brick Prime Tower** in the **Plugins** window and click **Save**.
+**Apply to preset** applies your changes to the current preset in OrcaSlicer. Save that preset with its disk icon to keep the changes after you close OrcaSlicer. To change the plugin’s global defaults, use **Config → Brick Prime Tower** in the **Plugins** window and click **Save defaults**.
 
 ### What the settings do
 
 | Setting | JSON key | What it does |
 | --- | --- | --- |
-| **Extra filament** | `extra_filament_percent` | Caps the whole tower at 0–100% extra, including scaffold and finishing the top. A **10%** limit allows up to 22 g for a 20 g stock tower. Use `null` in JSON or `auto` with `--set` for **Auto**. |
-| **Prefer smaller bricks** | `prefer_smaller_bricks` | Favours more small pieces when layouts cover the same area and tries smaller sizes first in scaffold space. The planner can try larger pieces if needed to fit the print limits. |
+| **Extra tower filament** | `extra_filament_percent` | Caps the whole tower’s filament at 0–100% above stock. A **10%** limit allows up to 22 g for a 20 g stock tower. With **Finish the top block** on, filament after the final purge layer is counted separately. Use `null` in JSON or `auto` with `--set` for **Auto**. |
+| **Prefer smaller bricks** | `prefer_smaller_bricks` | Favours more pieces for the same coverage and tries smaller layouts on individual levels. Each level still has to fit its purge, support, and filament limits. |
 | **Piece sizes** | `brick_sizes` | Choose sizes in studs, for example `"2x4,2x3,1x1"`. |
 | **Plate** | `allow_plates` | Allows 3.2 mm plates. Tiles also require this setting. |
 | **Round** | `allow_round` | Allows 1×1 and 2×2 rounds on upper levels. A solid circular spacer cap lets aligned, matching rounds stack one level farther down. |
-| **4×4 plate** and **Round 4×4 plate** | `allow_4x4_plates`, `allow_round_4x4_plates` | Allows either of the optional wide top plates. Both require **Plate**. |
-| **Finish the top block** | `finish_top_block` | Allows extra tower visits to finish the top piece when the print has suitable later layers and the filament limit permits it. |
+| **4×4 plate** and **Round 4×4 plate** | `allow_4x4_plates`, `allow_round_4x4_plates` | Allows either optional wide top plate. Find both under **Pieces → Top-level plates**. They require **Plate**. |
+| **Finish the top block** | `finish_top_block` | Allows extra tower visits to finish the top piece when the print has suitable later layers, even at **0% Extra tower filament**. When purge continues to the model's last layer, the remaining tower layers print on their own after the model finishes. The tower through the final purge layer still has to fit the cap. |
 | **Rotate alternate brick levels by 90°** | `alternate_levels` | Turns levels where the gap and layout allow it. It can add scaffold. |
 | **Allow mixed materials** | `allow_mixed_materials` | Allows a tower with different filament types. OrcaBricks normally keeps the stock tower when it detects different types that may not bond, such as PLA and PETG. |
+| **Tower Z offset (mm)** | `tower_z_offset` | Under **Print & travel → First layer**, adds a vertical adjustment to the brick tower on top of the slicer’s Z offset. Defaults to `0`. Use `-0.05` or pass `--set tower_z_offset=-0.05` to move the tower 0.05 mm closer to the bed. |
 
 Medium bricks are 6.4 mm tall before the studs. Tiles and slopes are top-level pieces.
 
-The **Breakaway** section controls the gap between pieces and the spacer around the studs. Each breakaway spacer between levels has a solid cap to support the next piece. **Studs and sockets** controls fit. **Fill and support** covers scaffold and hidden-line flow, and **Print and travel** covers speeds and nozzle lift. Standalone users can find the matching keys and defaults in [OrcaBricks-settings.json](OrcaBricks-settings.json).
+**Fit & support** groups the breakaway spacer, studs and sockets, and scaffold settings. Each spacer has a solid cap to support the next piece. **Print & travel** covers the first layer, extrusion, nozzle lift and tower footprint. The standalone editor uses the same tabs. Find the matching keys and defaults in [OrcaBricks-settings.json](OrcaBricks-settings.json).
 
 The wide plates fit on the top level of towers about 32 mm wide and deep or larger. The round plate has 12 studs with the corners left out. OrcaBricks tries the normal layout if the larger plate can't fit the purge, support, or filament budget.
 
@@ -100,7 +103,7 @@ If OrcaBricks skips the conversion or runs into an error, it keeps the original 
 | **Prime tower is too small** | Enable a smaller brick size or use a wider prime tower. |
 | **The prime tower needs more room** | Try a larger prime tower so the bricks can handle the purge on the busiest layer. |
 | **The prime tower skips layers** | Set the prime tower to print on every layer. If your slicer has **No sparse layers** enabled, turn it off. |
-| **Extra filament limit is too low** | Raise **Extra filament** or set it to **Auto**. |
+| **Extra tower filament limit is too low** | Raise **Extra tower filament** or set it to **Auto**. |
 
 ### Run on an exported G-code file
 

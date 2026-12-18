@@ -122,6 +122,10 @@ Scaffold fills regions needed to support wider pieces above. Low-purge
 levels can become scaffold only. build_plan and plan_element generate actual
 paths and test their capacity, which can differ from an estimate.
 
+With Prefer smaller bricks on, the planner also tries smaller packs on
+complete rectangular levels. It keeps at least the same stud coverage and
+rebuilds support below each trial before checking the purge and filament.
+
 With a solid spacer cap enabled, the planner can rotate alternate
 occupied levels and recompute support. It can try replacing part of eligible
 scaffold-only levels with a printable brick, subject to support, purge and
@@ -141,6 +145,15 @@ footprint and earlier purge requirements still govern the rest of the stack.
 The Finish the top block toggle controls new visits. The script can still
 make use of suitable stock tower visits after the last required purge.
 
+When the tower can visit every model layer up to the last one, the planner
+can also add tower-only layers after the model finishes. They are printed
+just before the end G-code with the last filament, the part fan the model
+last used and the filament's minimum layer time. Afterwards the head is
+raised above the tower top and moved back over the model. These layers are
+skipped when the export cools the nozzle before its end G-code, uses
+relative XYZ there, or has no custom end block after the last layer. Like
+other finishing paths, they do not count against Extra tower filament.
+
 5. Geometry, extrusion and material limits
 
 A Path is an ordered XY polyline with its own nozzle Z, line width, layer
@@ -150,17 +163,23 @@ single slicer layer can contain both piece and spacer paths at different
 physical Z values. The source print-layer index controls when a path runs.
 The path's Z controls where the nozzle actually deposits it.
 
-Rectangular pieces use individual stud sockets underneath and filled regions
-above the sockets. Wider bricks retain voids inside internal tubes, and narrow
-multi-stud bricks use pins. Those features came from the old Solid geometry.
+When the other paths at that height can take the purge, the planner saves
+outer walls, stud rims, and socket rings for continuous finishing passes.
+Socket entrance strips keep the inner walls they land against, and roof
+bridges keep their order. Stud finishes run before the spacer at the next
+height. If the stud rims have to take purge, the planner tries the order
+with fewer starts on the rims.
+
+Rectangular pieces use individual stud sockets underneath. Rectangular and
+round pieces use solid fill across the body above the sockets.
 Upper socket entrances use supported straight paths and short socket roof
 bridges. Breakaway grids leave clearance around studs and can have a solid cap
 to carry the next piece. Scaffold has side clearance so it can separate from
 the pieces. Related code includes ring_paths, clipped_lines, socket_entry_paths,
 spacer_cross_ties, _round_piece, and scaffold_with_clearance.
 
-Defaults in 0.6.12 include 0.45 mm line width, 4.8 mm stud diameter, 1.7 mm
-stud height, 2.3 mm socket depth, and a 0.25 mm breakaway gap. The scheduler
+Defaults in 0.7.6 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
+stud height, 2.3 mm socket depth, and a 0.4 mm breakaway gap. The scheduler
 caps the gap at 1.5 times the smallest print-layer thickness through the last
 purge. Slopes are a top-level option, and round pieces are tried on eligible
 upper levels. See choose_shape inside process_gcode for their support and
@@ -189,12 +208,14 @@ purge. A nominally printable path that receives less purge gets topped up at
 the final visit for that layer. Some outer slope faces are deferred until
 after purge if earlier paths have sufficient capacity.
 
-Extra filament is a separate whole-tower setting. Auto uses the stock tower
+Extra tower filament is a whole-tower setting. Auto uses the stock tower
 as a soft material target and has allowances for socket work, finishing and
 scaffold recovery. A numeric 0-100% is an explicit cap against the stock
-tower budget. It includes scaffold, spacers and finishing. Retained stock
-extrusion also counts against the cap. The script retries some cheaper
-layouts and tower schedules and reports a skip when they fail the constraints.
+tower budget. It counts scaffold, spacers and retained stock extrusion.
+With Finish the top block enabled, paths after the final purge layer are
+outside that cap and still included in the actual filament total. The script
+retries some cheaper layouts and tower schedules and reports a skip when
+they fail the constraints.
 The exact comparison functions are material_cost, material_rank, waste_rank
 and cap_overrun inside process_gcode.
 
