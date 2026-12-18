@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.7.1"
+# version = "0.7.6"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -20,8 +20,9 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from html import escape
+from typing import NamedTuple
 
-PLUGIN_VERSION = "0.7.1"
+PLUGIN_VERSION = "0.7.6"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -51,7 +52,7 @@ DEFAULTS: dict = {
     "travel_speed": 150.0,
     "max_purge_speed": 150.0,
     "brick_gap": 1.0,
-    "breakaway_gap": 0.25,
+    "breakaway_gap": 0.4,
     "capped_stud_lift": 0.05,
     "spacer_stud_relief": 0.15,
     "spacer_density": 0.25,
@@ -59,8 +60,8 @@ DEFAULTS: dict = {
     "scaffold_density": 0.15,
     "scaffold_side_clearance": 0.25,
     "scaffold_brick_extra_g": 0.75,
-    "stud_clearance": 0.09,
-    "stud_diameter": 4.8,
+    "stud_clearance": 0.06,
+    "stud_diameter": 4.98,
     "stud_height": STUD_H,
     "stud_tip_radius": STUD_TIP_RADIUS,
     "socket_depth": SOCKET_D,
@@ -71,6 +72,7 @@ DEFAULTS: dict = {
     "brim_loops": 3,
     "max_hidden_flow": 1.5,
     "footprint_grow": 0.0,
+    "tower_z_offset": 0.0,
     "z_lift": 0.6,
 }
 
@@ -105,7 +107,7 @@ ROUND_4X4_RADIUS = 2 * PITCH - EDGE - 0.1
 # Put extra purge into hidden lines so the fit surfaces keep their shape.
 INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
-NO_LINK = {"stud", "tube", "pin", "hole", "socket_bridge"}
+NO_LINK = {"stud", "hole", "socket_bridge"}
 
 
 def scaffold_paths(cells, z, t, d, w, along_y):
@@ -430,27 +432,34 @@ class Path:
     kind: str
     grp: int = 0
     front_edge: int | None = None
+    surface: str | None = None
+    after_purge: bool = False
 
 
-def order_paths(paths):
+def order_paths(paths, *, stud_rims_last=False):
     out = []
-    faces = []
+    finishes = []
+    z = None
     i = 0
     while i < len(paths):
+        if paths[i].z != z:
+            out += finishes
+            finishes = []
+            z = paths[i].z
         j = i
-        while j < len(paths) and paths[j].grp == paths[i].grp:
+        while j < len(paths) and paths[j].grp == paths[i].grp and paths[j].z == z:
             j += 1
         run = paths[i:j]
         i = j
         holes, bridges, outer, lines_, other = [], [], [], [], []
         for q in run:
-            if q.kind == "slope_face":
-                faces.append(q)
+            if q.after_purge:
+                finishes.append(q)
             elif q.kind == "hole":
                 holes.append(q)
             elif q.kind in ("socket_entry", "socket_entry_fill", "socket_bridge"):
                 bridges.append(q)
-            elif q.kind in ("wall", "deck_edge", "brim"):
+            elif q.kind in ("wall", "deck_edge", "brim") or (stud_rims_last and q.surface == "stud"):
                 outer.append(q)
             elif len(q.pts) == 2:
                 lines_.append(q)
@@ -478,11 +487,11 @@ def order_paths(paths):
                 q = rest.pop(bi)
                 if at:
                     if len(q.pts) == 2:
-                        q = Path([q.pts[1], q.pts[0]], q.z, q.w, q.t, q.kind, q.grp)
+                        q = replace(q, pts=[q.pts[1], q.pts[0]])
                     else:
                         ring = q.pts[:-1]
                         ring = ring[at:] + ring[:at]
-                        q = Path(ring + [ring[0]], q.z, q.w, q.t, q.kind, q.grp)
+                        q = replace(q, pts=ring + [ring[0]])
                 chain.append(q)
                 cx, cy = q.pts[-1]
             lines_ = chain
@@ -491,8 +500,8 @@ def order_paths(paths):
             out += outer + bridges + lines_ + other + holes
         else:
             out += lines_ + other + outer
-    # Finish the faces of all pieces together, after the rest of the layer.
-    return out + faces
+    # Finish these contours together without going back down under a spacer.
+    return out + finishes
 
 
 def circle_segments(r):
@@ -525,12 +534,18 @@ def ring_paths(cx, cy, r_in, r_out, w, z, t, kind):
             else:
                 paths.append(Path(circle(cx, cy, r, k * 0.7), z, lw, t, kind))
         paths.reverse()
-        return paths
-    n = max(1, int(round(width / w)))
-    lw = width / n
-    for k in range(n):
-        r = r_in + lw * (k + 0.5)
-        paths.append(Path(circle(cx, cy, r, k * 0.7), z, lw, t, kind))
+    else:
+        n = max(1, int(round(width / w)))
+        lw = width / n
+        for k in range(n):
+            r = r_in + lw * (k + 0.5)
+            paths.append(Path(circle(cx, cy, r, k * 0.7), z, lw, t, kind))
+    if kind == "hole":
+        paths[0].surface = "socket"
+    elif kind == "stud":
+        paths[-1].surface = "stud"
+    elif kind in ("wall", "deck_edge"):
+        paths[-1].surface = "wall"
     return paths
 
 
@@ -958,12 +973,15 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
                 relief = min(st.get("_socket_mouth_relief", 0.0) + st["socket_mouth_relief"], max(0.0, wall - w))
                 hr += relief
                 wall -= relief
+            if spec.v < socket_depth and not bridge_socket and not spec.socket_entry and wall - w >= w * 0.65:
+                # Stop the walls at the outside of the socket ring so the two never overlap.
+                wall -= w
             n = max(1, int(round(wall / w)))
             lw = wall / n
             for k in reversed(range(n)):
                 d = lw * (k + 0.5)
                 paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, lw, t, "wall",
-                                  front_edge=front_edge if k == 0 else None))
+                                  front_edge=front_edge if k == 0 else None, surface="wall" if k == 0 else None))
             ix0, iy0, ix1, iy1 = x0 + wall + w * 0.25, y0 + wall + w * 0.25, x1 - wall - w * 0.25, y1 - wall - w * 0.25
             along = spec.idx % 2 == 0
             if spec.v < socket_depth or bridge_socket:
@@ -985,29 +1003,14 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
                     return paths
                 for (sx, sy) in studs_in:
                     paths += ring_paths(sx, sy, hr, hr + w, w, z, t, "hole")
-                holes = [(sx, sy, hr + w * 0.85) for (sx, sy) in studs_in]
+                holes = [(sx, sy, hr + w * 1.25) for (sx, sy) in studs_in]
                 paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, holes, z, t, "socket", bead_w=w)
                 return paths
-            # Keep the old Solid core: fill around the hollow tubes and narrow pins.
-            cutouts = []
-            if b.nx > 1 or b.ny > 1:
-                narrow = b.nx == 1 or b.ny == 1
-                inner_r = 0.0 if narrow else stud_r
-                outer_r = (PITCH / 2 if narrow else PITCH * math.sqrt(2) / 2) - stud_r - c
-                kind = "pin" if narrow else "tube"
-                x_offsets = (0.5,) if b.nx == 1 else range(1, b.nx)
-                y_offsets = (0.5,) if b.ny == 1 else range(1, b.ny)
-                for i in x_offsets:
-                    for j in y_offsets:
-                        cx, cy = b.x + PITCH * i, b.y + PITCH * j
-                        if outer_r > inner_r and cx - outer_r >= ix0 - 0.3 and cy - outer_r >= iy0 - 0.3:
-                            paths += ring_paths(cx, cy, inner_r, outer_r, w, z, t, kind)
-                            cutouts.append((cx, cy, outer_r + w * 0.3))
-            paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, cutouts, z, t, "fill", bead_w=w)
+            paths += clipped_lines(ix0, iy0, ix1, iy1, w, along, [], z, t, "fill", bead_w=w)
         elif spec.region == "deck":
             d = w / 2
             paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, w, t, "deck_edge",
-                              front_edge=front_edge))
+                              front_edge=front_edge, surface="wall"))
             # Run the first top layer along the short side so it has less to bridge.
             short_is_y = (x1 - x0) >= (y1 - y0)
             along_y = short_is_y if spec.deck_n % 2 == 0 else not short_is_y
@@ -1174,9 +1177,12 @@ def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
     if spec.region == "cavity":
         if spec.v < socket_depth:
             if n == 1:
-                paths += ring_paths(cx, cy, hr, R, w, z, t, "hole")
+                paths = ring_paths(cx, cy, hr, R, w, z, t, "hole")
+                if len(paths) > 1:
+                    paths[-1].surface = "wall"
             else:
-                holes = [(sx, sy, hr + (w / 2 if n == 4 else 0.0)) for (sx, sy) in p.studs()]
+                # Stop each line half a bead early so its edge lands on the socket wall.
+                holes = [(sx, sy, hr + w / 2) for (sx, sy) in p.studs()]
                 kind = "socket"
                 if n == 4:
                     paths += ring_paths(cx, cy, R - w, R, w, z, t, "wall")
@@ -1184,15 +1190,12 @@ def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
                 paths += _disc_lines(cx, cy, R - w * 0.5, w, along, holes, z, t, kind, w)
             return paths
         if n == 1:
-            paths += ring_paths(cx, cy, 0, R, w, z, t, "fill")
+            paths = ring_paths(cx, cy, 0, R, w, z, t, "fill")
+            paths[-1].kind = "wall"
+            paths[-1].surface = "wall"
         else:
             paths += ring_paths(cx, cy, R - wall, R, w, z, t, "wall")
-            r_tube = PITCH * math.sqrt(2) / 2 - stud_r - c
-            cutouts = []
-            if not spec.socket_roof and r_tube > stud_r:
-                paths += ring_paths(cx, cy, stud_r, r_tube, w, z, t, "tube")
-                cutouts.append((cx, cy, r_tube + w * 0.3))
-            paths += _disc_lines(cx, cy, R - wall - w * 0.25, w, along, cutouts, z, t, "fill", w)
+            paths += _disc_lines(cx, cy, R - wall - w * 0.25, w, along, [], z, t, "fill", w)
     elif spec.region == "deck":
         paths += _disc_lines(cx, cy, R - w, w, spec.deck_n % 2 == 0, [], z, t, "deck", w)
         paths += ring_paths(cx, cy, R - w, R, w, z, t, "deck_edge")
@@ -1210,17 +1213,18 @@ def bead_area(w, t):
 
 class LayerJob:
 
-    def __init__(self, paths, fil_area, k=1.0):
+    def __init__(self, paths, fil_area, k=1.0, *, z_offset=0.0):
         # Keep a queue of paths so each purge move can use the next bit of a path.
         self.segs = []
-        self.meta = [(p.kind, p.grp) for p in paths]
+        self.meta = [(p.kind, p.grp, p.after_purge) for p in paths]
         self.last_pid = None
         for pid, p in enumerate(paths):
             epm = bead_area(p.w, p.t) / fil_area * (k if p.kind in INTERNAL_KINDS else 1.0)
+            z = p.z + z_offset
             for (a, b) in zip(p.pts, p.pts[1:]):
                 L = math.hypot(b[0] - a[0], b[1] - a[1])
                 if L > 1e-6:
-                    self.segs.append((pid, a[0], a[1], b[0], b[1], L, epm, p.z))
+                    self.segs.append((pid, a[0], a[1], b[0], b[1], L, epm, z))
         self.si = 0
         self.frac = 0.0
 
@@ -1236,20 +1240,20 @@ class LayerJob:
     def pour(self, em, E, feed):
         while E > 1e-7 and not self.done():
             pid, x0, y0, x1, y1, L, epm, z = self.segs[self.si]
-            kind = self.meta[pid][0]
-            if kind == "slope_face" and math.isfinite(E):
+            kind, _, after_purge = self.meta[pid]
+            if after_purge and math.isfinite(E):
                 if E > 1e-4:
-                    raise Skip("The printer needs more room to purge filament before it prints the outside of the slope",
+                    raise Skip("The printer needs more room to purge filament before finishing the brick surfaces",
                                title="The tower needs more room",
-                               next_step="Turn off slopes in OrcaBricks or try a larger prime tower, then export again.")
+                               next_step="Try a larger prime tower, then slice and export again.")
                 return E
             px, py = x0 + (x1 - x0) * self.frac, y0 + (y1 - y0) * self.frac
             soft = False
             if self.last_pid is not None and self.last_pid != pid:
-                (ka, ga), (kb, gb) = self.meta[self.last_pid], self.meta[pid]
+                (ka, ga, _), (kb, gb, _) = self.meta[self.last_pid], self.meta[pid]
                 soft = ga == gb and ka not in NO_LINK and kb not in NO_LINK
-            if kind == "slope_face" and (abs(px - em.x) > 1e-4 or abs(py - em.y) > 1e-4):
-                # Lift clear of the paths already printed before starting the face.
+            if after_purge and (abs(px - em.x) > 1e-4 or abs(py - em.y) > 1e-4):
+                # Lift over the nearby lines before starting a finishing pass.
                 em.need_entry = True
             em.goto_start(px, py, z, soft)
             slow = kind in ("spacer_cap", "socket_bridge", "socket_entry", "socket_entry_fill")
@@ -1496,8 +1500,9 @@ def defer_slope_faces(paths):
             continue
         # Keep the three other sides in one path and finish the front in a single stroke.
         sides = path.pts[edge + 1:-1] + path.pts[:edge + 1]
-        yield Path(sides, path.z, path.w, path.t, path.kind, path.grp)
-        yield Path(path.pts[edge:edge + 2], path.z, path.w, path.t, "slope_face", path.grp)
+        yield replace(path, pts=sides, front_edge=None)
+        yield Path(path.pts[edge:edge + 2], path.z, path.w, path.t, "slope_face", path.grp,
+                   surface="wall", after_purge=True)
 
 
 def scaf_rects(lower, upper):
@@ -1566,6 +1571,13 @@ def uncovered_support(lower, upper, min_span, side_clearance=0.0):
     return patches
 
 
+def stacked_scaffold(cells, min_span):
+    support = [[] for _ in cells]
+    for i in range(len(cells) - 2, -1, -1):
+        support[i] = uncovered_support(cells[i], cells[i + 1] + support[i + 1], min_span)
+    return support
+
+
 def scaffold_with_clearance(scaffold, bricks, st):
     clearance = st["scaffold_side_clearance"]
     if not scaffold or not bricks or clearance <= 0:
@@ -1625,9 +1637,7 @@ def change_layout(cells, scaffold, bounds, st, rotate, add_bricks):
     min_span = 0.6 + 0.65 * st["line_width"]
     if rotated:
         # Carry any support left uncovered by the new layout down through the stack.
-        support = [[] for _ in cells]
-        for i in range(len(cells) - 2, -1, -1):
-            support[i] = uncovered_support(cells[i], cells[i + 1] + support[i + 1], min_span)
+        support = stacked_scaffold(cells, min_span)
     else:
         support = [list(level) for level in scaffold]
         for level in seeded:
@@ -1762,7 +1772,8 @@ def choose_brick_count(bricks, specs, by_layer, last_tower, st, fil_area, budget
 
     def within(counts):
         est, finish = plan_cost(counts)
-        return est <= min(budget + finish, tower_limit) * tight
+        counted = est - finish if st["finish_top_block"] else est
+        return est <= (budget + finish) * tight and counted <= tower_limit * tight
 
     chosen = None
     for n in range(N, 0, -1):
@@ -1810,11 +1821,13 @@ def elem_label(e):
     return e["kind"]
 
 
-def _describe(bricks, elements):
-    kinds = {}
-    for b in bricks:
-        key = f"{min(b.nx, b.ny)}x{max(b.nx, b.ny)}"
-        kinds[key] = kinds.get(key, 0) + 1
+def _describe(level_cells, elements):
+    layouts = [Counter(f"{min(b.nx, b.ny)}x{max(b.nx, b.ny)}" for b in cells) for cells in level_cells if cells]
+    if layouts and all(layout == layouts[0] for layout in layouts):
+        kinds = layouts[0]
+        brick_desc = ", ".join(f"{n} x {k}" for k, n in kinds.most_common()) + " per level"
+    else:
+        brick_desc = "mixed sizes across levels" if layouts else "scaffold only"
     stack = []
     for e in elements:
         if e["pieces"] == 0:
@@ -1823,7 +1836,6 @@ def _describe(bricks, elements):
             state = "" if e["complete"] else ", unfinished"
             stack.append(f"{elem_label(e)} (solid, socket plate{state})")
     elem_desc = ", ".join(stack)
-    brick_desc = ", ".join(f"{n} x {k}" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
     return brick_desc, elem_desc
 
 
@@ -1847,6 +1859,16 @@ def describe_piece_levels(elements, elem_cells):
         else:
             levels.append((level, ["Scaffold only"]))
     return levels, totals
+
+
+class TowerPlan(NamedTuple):
+    jobs: dict[int, tuple[list[Path], float]]
+    bricks: list[list[Brick]]
+    worst: tuple[float, int]
+    total: float
+    allowed: float
+    scaffold: list[list[Brick | SupportPatch]]
+    counted: float
 
 
 def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=None):
@@ -1910,6 +1932,20 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     else:
         st["_brim_n"] = 0
 
+    # The end G-code starts at the last custom block after the final layer.
+    post_at = None
+    if extend_top and use_stock_finish:
+        last_layer_tag = max((k for k, ln in enumerate(lines) if LAYER_TAG_RE.match(ln.strip())), default=None)
+        if last_layer_tag is not None:
+            for k in range(len(lines) - 1, last_layer_tag, -1):
+                m = FEATURE_RE.match(lines[k].strip())
+                if m and m.group(2).strip().lower() == "custom":
+                    post_at = k
+                    break
+    post_abs_xyz = False
+    last_model_extrusion = -1
+    fan_on = fan_now = None
+
     orig = Tracker(per_tool)
     feature = ""
     feature_tag = ""
@@ -1926,6 +1962,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     cur_block: Block | None = None
     tools_used = set()
     last_tool_change = {}
+    tool_change_lines = set()
     tower_pts = []
     brim_lines = set()
     block_moves = {}
@@ -1965,12 +2002,23 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         cmd = parse_cmd(s)
         if cmd and cmd.letter == "T":
             tools_used.add(cmd.num)
+            tool_change_lines.add(idx)
             if layer >= 0:
                 last_tool_change[layer] = idx
         tower_region = tag_tower or tag_brim or feature in TOWER_FEATURES
         if WT_END_RE.match(s):
             tower_region = True
+        if idx == post_at:
+            post_abs_xyz = orig.abs_xyz
+        elif (post_at is not None and idx < post_at and cmd and cmd.letter == "M"
+              and cmd.num in (106, 107) and not cmd.words.get("P", 0)):
+            # Remember the part fan so layers printed after the model can use it too.
+            fan_now = s.split(";", 1)[0].strip()
+            if cmd.num == 106 and cmd.words.get("S", 0) > 0:
+                fan_on = fan_now
         mv = orig.feed(cmd)
+        if mv and mv["de"] > 0 and mv["has_xy"] and (post_at is None or idx < post_at):
+            last_model_extrusion = idx
         if extend_top:
             # Borrow the slicer's completed withdrawal before an ordinary model travel.
             if in_custom or (cmd and cmd.letter == "T"):
@@ -2187,6 +2235,39 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     by_layer = {}
     for b in blocks:
         by_layer.setdefault(b.layer, []).append(b)
+
+    try:
+        profile_z_offset = float(conf("z_offset", "0"))
+    except (TypeError, ValueError):
+        profile_z_offset = 0.0
+    z_offset = 0.0
+    if profile_z_offset and math.isfinite(profile_z_offset):
+        # Some exports keep nominal Z in the layer comments and shift the actual moves.
+        stock_z_lengths = Counter()
+        for block in by_layer.get(0, ()):
+            for idx in range(block.start, block.end):
+                mv = block_moves.get(idx)
+                if (mv and mv["eff"] > 1e-9 and mv["len"] > 1e-6 and abs(mv["sz"] - mv["ez"]) < 1e-6
+                        and classify(mv) in ("pour", "filler")):
+                    stock_z_lengths[round(mv["ez"], 4)] += mv["len"]
+        if stock_z_lengths:
+            stock_z = stock_z_lengths.most_common(1)[0][0]
+            observed_offset = stock_z - zs[0][0]
+            offset_error = abs(observed_offset - profile_z_offset)
+            if offset_error <= 0.0006 and offset_error < abs(observed_offset):
+                z_offset = profile_z_offset
+
+    manual_z_offset = st["tower_z_offset"]
+    tower_z_offset = z_offset + manual_z_offset
+    if manual_z_offset < 0:
+        first_layer_z = zs[0][0]
+        stock_first_z = first_layer_z + z_offset
+        if (round(first_layer_z + manual_z_offset, 3) <= 0
+                or (stock_first_z > 0 and round(first_layer_z + tower_z_offset, 3) <= 0)):
+            raise Skip("This adjustment puts the tower's first layer too close to the bed",
+                       title="Tower Z offset is too low",
+                       next_step="Move Tower Z offset closer to 0 mm, then export again.")
+
     finish_entries = {
         li: (idx, feature_tag, steps)
         for li, (idx, mv, feature_tag, steps) in finish_entries.items()
@@ -2201,6 +2282,29 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     min_t = min(t for (_, t) in zs[: last_tower + 1]) if zs else 0.2
     # Scale down the breakaway gap on finer layers.
     gap = max(0.0, min(st["breakaway_gap"], 1.5 * min_t))
+
+    # When the tower reaches the last model layer, finish the top piece after the model is done.
+    post_first = len(zs)
+    def cools_after_model():
+        # Don't print after the model if the nozzle has already started to cool down.
+        for k in range(last_model_extrusion, post_at):
+            c = parse_cmd(lines[k].strip())
+            if c is not None and c.letter == "M" and c.num in (104, 109):
+                return True
+        return False
+
+    if (post_at is not None and post_abs_xyz and last_model_extrusion >= 0 and not cools_after_model()
+            and zs and max_layer == len(zs) - 1):
+        try:
+            t_post = float(conf("layer_height", "") or zs[-1][1])
+        except ValueError:
+            t_post = zs[-1][1]
+        if not 0.04 <= t_post <= 1.0:
+            t_post = min(max(zs[-1][1], 0.04), 1.0)
+        n_post = math.ceil((BRICK_H + st["stud_height"] + 2 * gap + 1.0) / t_post)
+        z_top = zs[-1][0]
+        zs.extend((z_top + t_post * (k + 1), t_post) for k in range(n_post))
+        max_layer = len(zs) - 1
 
     late_tool_changes = set()
     for li, change_at in last_tool_change.items():
@@ -2217,8 +2321,8 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                          if mv["has_xy"] and not mv["custom"] and classify(mv) == "keep")
         tower_limit = budget_e * (1 + extra_percent / 100) - retained_e
 
-    def cap_overrun(total):
-        return max(0.0, total - tower_limit - 1e-6) if extra_percent is not None else 0.0
+    def cap_overrun(counted):
+        return max(0.0, counted - tower_limit - 1e-6) if extra_percent is not None else 0.0
 
     socket_depth = st["socket_depth"]
     spacer_density = st["spacer_density"]
@@ -2264,6 +2368,29 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         d = min(1.0, max(lo, d * 1.03))
         return layer_paths(spec, pieces, st, d, scaf)
 
+    def reserve_surfaces(paths, need, flow, *, keep_backing):
+        if not paths:
+            return paths
+        # Count only paths at the brick's height. Spacer paths print above it.
+        z = paths[0].z
+        base = [(i, p) for i, p in enumerate(paths) if p.z == z and not p.after_purge]
+        spare = cap_of([p for _, p in base], flow) - need
+        if spare <= 1e-9:
+            return paths
+        priority = {"socket": 0, "stud": 0, "wall": 1}
+        candidates = [(i, p) for i, p in base if p.surface]
+        if keep_backing:
+            # Socket entrances still need their inner walls before the strips.
+            backing = {p.grp for _, p in base if p.kind == "wall" and p.surface is None}
+            candidates = [(i, p) for i, p in candidates if p.surface == "wall" and p.grp in backing]
+        candidates.sort(key=lambda item: priority[item[1].surface])
+        for i, path in candidates:
+            cost = cap_of([path], flow)
+            if cost <= spare + 1e-9:
+                paths[i] = replace(path, after_purge=True)
+                spare -= cost
+        return paths
+
     def plan_element(specs, e_layers, pieces, scaffold):
         scaffold = scaffold_with_clearance(scaffold, pieces, st)
         out = {}
@@ -2287,6 +2414,8 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             k = 1.0
             if need > cap + 1e-9:
                 k = 1.0 + (need - cap) / ci if ci > 0 else float("inf")
+            if li not in late_tool_changes and not (spec.first or spec.socket_roof):
+                paths = reserve_surfaces(paths, need, k, keep_backing=spec.elem_first or bool(spec.socket_entry))
             out[li] = (paths, k)
             if k > k_worst[0]:
                 k_worst = (k, li)
@@ -2294,7 +2423,8 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
 
     def material_cost(specs, jobs):
         used = {li: cap_of(paths, k) for li, (paths, k) in jobs.items()}
-        extra = sum(c for li, c in used.items() if li > last_tower)
+        finish = sum(c for li, c in used.items() if li > last_tower)
+        extra = finish
         # Leave room for the socket foundations and bridges.
         for li, (paths, _) in jobs.items():
             spec = specs[li]
@@ -2303,7 +2433,9 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             kinds = {"socket_bridge"} if spec.socket_roof else {"socket_entry", "socket_entry_fill", "socket", "hole"}
             support_e = cap_of([p for p in paths if p.kind in kinds])
             extra += min(support_e, max(0.0, used[li] - need_of(li)))
-        return sum(used.values()), extra
+        total = sum(used.values())
+        counted = total - finish if extend_top else total
+        return total, extra, counted
 
     def layout_guard(cells, supports):
         occupied = [b.outer for stack in (cells, supports) for level in stack for b in level]
@@ -2375,12 +2507,13 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 if k_e[0] > worst[0]:
                     worst = k_e
             # Check the actual filament use and try a tighter layout if needed.
-            total, extra = material_cost(specs, jobs)
+            total, extra, counted = material_cost(specs, jobs)
             allowed = budget_e + extra
-            if total <= allowed * 1.01 and not cap_overrun(total):
+            if total <= allowed * 1.01 and not cap_overrun(counted):
                 break
-            tight *= min(allowed, tower_limit) / total
-        return jobs, elem_cells, worst, total, allowed, scaf_cells
+            cap_ratio = tower_limit / counted if counted > 0 else math.inf
+            tight *= min(allowed / total, cap_ratio) if total > 0 else 1.0
+        return TowerPlan(jobs, elem_cells, worst, total, allowed, scaf_cells, counted)
 
     def refine_plan(selected, result):
         plan_guard = guard
@@ -2391,7 +2524,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                 layouts.append((True, True))
             layouts.append((False, True))
         for rotate, add_bricks in layouts:
-            layout = change_layout(result[1], result[5], foot, st, rotate, add_bricks)
+            layout = change_layout(result.bricks, result.scaffold, foot, st, rotate, add_bricks)
             if layout is None:
                 continue
             cells, supports, rotated, seeded = layout
@@ -2401,20 +2534,22 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             trial = build_plan(trial_schedule, (cells, supports))
             if extra_percent is None:
                 # Auto allows extra support for rotation on its own.
-                fits_budget = (rotated and not seeded) or trial[3] <= max(result[3], trial[4] * 1.01) + 1e-6
+                fits_budget = (rotated and not seeded) or trial.total <= max(result.total, trial.allowed * 1.01) + 1e-6
             else:
-                fits_budget = not cap_overrun(trial[3])
-            if trial[2][0] > st["max_hidden_flow"] or not fits_budget:
+                fits_budget = not cap_overrun(trial.counted)
+            if trial.worst[0] > st["max_hidden_flow"] or not fits_budget:
                 continue
             selected, result = trial_schedule, trial
             plan_guard = layout_guard(cells, supports)
             if rotated:
+                for level in rotated:
+                    selected[1][level - 1]["rotated"] = True
                 selected[2].append("rotated levels " + ", ".join(map(str, rotated)))
             if seeded:
                 selected[2].append("added 2x2 bricks on levels " + ", ".join(map(str, seeded)))
             break
         specs, elements, notes = selected
-        jobs, elem_cells, worst, total, allowed, scaf_cells = result
+        jobs, elem_cells, worst, total, allowed, scaf_cells, counted = result
         if worst[0] <= st["max_hidden_flow"] and any(not level for level in elem_cells):
             decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
             e_layers = [[] for _ in elements]
@@ -2434,7 +2569,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             # Start with the shorter tiers so the allowance can recover more bricks.
             for i in sorted(levels, key=lambda i: (len(e_layers[i]), i)):
                 support = scaf_cells[i]
-                old_cost, old_extra = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
+                old_cost, old_extra, old_counted = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
                 best = None
                 for brick in scaffold_brick_candidates(support, sizes, min_span):
                     area_rank = size_order * brick.nx * brick.ny
@@ -2445,22 +2580,23 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                     trial_jobs, (peak, _) = plan_element(specs, e_layers[i], [brick], remaining)
                     if peak > st["max_hidden_flow"]:
                         continue
-                    new_cost, new_extra = material_cost(specs, trial_jobs)
+                    new_cost, new_extra, new_counted = material_cost(specs, trial_jobs)
                     trial_total = total + new_cost - old_cost
                     trial_allowed = allowed + new_extra - old_extra
+                    trial_counted = counted + new_counted - old_counted
                     if extra_percent is None:
                         fits_budget = trial_total <= max(original_total, trial_allowed * 1.01) + extra_limit + 1e-6
                     else:
-                        fits_budget = not cap_overrun(trial_total)
+                        fits_budget = not cap_overrun(trial_counted)
                     if not fits_budget:
                         continue
                     rank = (area_rank, trial_total, peak)
                     if best is None or rank < best[0]:
-                        best = rank, brick, remaining, trial_jobs, trial_total, trial_allowed
+                        best = rank, brick, remaining, trial_jobs, trial_total, trial_allowed, trial_counted
                 if best is None:
                     continue
                 # The footprint already has support underneath, so only redo this level.
-                _, brick, remaining, trial_jobs, total, allowed = best
+                _, brick, remaining, trial_jobs, total, allowed, counted = best
                 jobs.update(trial_jobs)
                 elem_cells[i], scaf_cells[i] = [brick], remaining
                 elements[i].update(theme="rect", pieces=1)
@@ -2468,24 +2604,24 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             if replaced:
                 worst = max(((k, li) for li, (_, k) in jobs.items()), key=lambda item: item[0])
                 notes.append("used scaffold space for bricks on levels " + ", ".join(map(str, sorted(replaced))))
-        return selected, (jobs, elem_cells, worst, total, allowed, scaf_cells), plan_guard
+        return selected, TowerPlan(jobs, elem_cells, worst, total, allowed, scaf_cells, counted), plan_guard
 
     def constraint_rank(plan):
-        return max(0.0, plan[2][0] - st["max_hidden_flow"]), cap_overrun(plan[3])
+        return max(0.0, plan.worst[0] - st["max_hidden_flow"]), cap_overrun(plan.counted)
 
     def material_rank(schedule, plan):
-        _, _, (peak, _), total, _, _ = plan
+        peak, _ = plan.worst
         unfinished = not schedule[1][-1]["complete"]
-        excess = max(0.0, total + retained_e - budget_e)
+        excess = max(0.0, plan.total + retained_e - budget_e)
         preference = (unfinished, excess) if extend_top else (excess, unfinished)
-        return *constraint_rank(plan), *preference, total, peak
+        return *constraint_rank(plan), *preference, plan.total, peak
 
     def waste_rank(schedule, plan):
         specs, elements, _ = schedule
-        jobs, _, _, total, _, _ = plan
+        total = plan.total
         scrap_kinds = {"scaffold", "spacer", "spacer_cap", "brim"}
         scrap = 0.0
-        for li, (paths, k) in jobs.items():
+        for li, (paths, k) in plan.jobs.items():
             if elements[specs[li].elem]["complete"]:
                 paths = [path for path in paths if path.kind in scrap_kinds]
             scrap += cap_of(paths, k)
@@ -2494,6 +2630,58 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         unfinished = not elements[-1]["complete"]
         preference = (unfinished, cost) if extend_top else (cost, unfinished)
         return *constraint_rank(plan), *preference, total
+
+    def try_smaller_levels(schedule, plan, plan_guard):
+        specs, elements, _ = schedule
+        caps = {spec.elem for spec in specs.values() if spec.spacer_cap}
+        limits = sorted({a * b for a, b in sizes})
+        layouts = {}
+        min_span = 0.6 + 0.65 * st["line_width"]
+        baseline_total = plan.total
+        changed = []
+        top = len(elements) - 1
+        wide_top = len(plan.bricks[top]) == 1 and plan.bricks[top][0].nx == plan.bricks[top][0].ny == 4
+        top_theme = elements[top]["theme"] if wide_top else None
+        for i in range(len(elements)):
+            element = schedule[1][i]
+            current = plan.bricks[i]
+            if not current or not element["complete"] or element["theme"] != "rect" or (i == top and wide_top):
+                continue
+            if (i > 0 and i - 1 not in caps) or (i < top and i not in caps):
+                continue
+            largest = max(b.nx * b.ny for b in current)
+            covered = sum(b.nx * b.ny for b in current)
+            for limit in limits:
+                if limit >= largest:
+                    break
+                if limit not in layouts:
+                    allowed_sizes = [(a, b) for a, b in sizes if a * b <= limit]
+                    packed = pack_bricks(fw + 2 * EDGE, fh + 2 * EDGE, allowed_sizes, st["brick_gap"],
+                                        prefer_smaller=True)
+                    layouts[limit] = (place_bricks(packed)[0] if packed else [], sum(a * b for _, _, a, b in packed))
+                smaller, studs = layouts[limit]
+                if len(smaller) <= len(current) or studs < covered:
+                    continue
+                replacement = rotate_level(smaller, foot) if element.get("rotated") else smaller
+                if element.get("rotated") and replacement is smaller:
+                    continue
+                cells = list(plan.bricks)
+                cells[i] = replacement
+                supports = stacked_scaffold(cells, min_span)
+                trial_schedule = specs, [dict(e) for e in schedule[1]], list(schedule[2])
+                trial = build_plan(trial_schedule, (cells, supports), top_theme=top_theme)
+                if any(old["theme"] != new["theme"] for old, new in zip(schedule[1], trial_schedule[1])):
+                    continue
+                if any(constraint_rank(trial)):
+                    continue
+                if extra_percent is None and trial.total > max(baseline_total, trial.allowed) * 1.01 + 1e-6:
+                    continue
+                schedule, plan, plan_guard = trial_schedule, trial, layout_guard(cells, supports)
+                changed.append(i + 1)
+                break
+        if changed:
+            schedule[2].append("fit smaller pieces on levels " + ", ".join(map(str, changed)))
+        return schedule, plan, plan_guard
 
     large_plate_themes = []
     if st["allow_plates"] and min(fw, fh) >= PITCH * 4 - 2 * EDGE:
@@ -2513,13 +2701,11 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             return None
 
         plate = Brick((foot[0] + foot[2]) / 2 - PITCH * 2, (foot[1] + foot[3]) / 2 - PITCH * 2, 4, 4)
-        cells = list(base_layout[1])
+        cells = list(base_layout.bricks)
         cells[top] = [plate]
-        supports = [[] for _ in cells]
         min_span = 0.6 + 0.65 * st["line_width"]
         # Support the whole plate footprint from the layer below down to the bed.
-        for i in range(top - 1, -1, -1):
-            supports[i] = uncovered_support(cells[i], cells[i + 1] + supports[i + 1], min_span)
+        supports = stacked_scaffold(cells, min_span)
 
         line_width = st["line_width"]
         socket_r = st["stud_diameter"] / 2 + st["stud_clearance"]
@@ -2531,7 +2717,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             trial = build_plan(trial_schedule, (cells, supports), top_theme=theme)
             if any(constraint_rank(trial)):
                 continue
-            if extra_percent is None and trial[3] > max(reference[3], trial[4] * 1.01) + 1e-6:
+            if extra_percent is None and trial.total > max(reference.total, trial.allowed * 1.01) + 1e-6:
                 continue
             return trial_schedule, trial, layout_guard(cells, supports)
         return None
@@ -2553,7 +2739,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         selected, result, selected_guard = refine_plan(selected, result)
         # Give full and medium bricks another look when the planner stacks several plates.
         plates = sum(e["kind"] == "plate" for e in selected[1][:-1])
-        if st["allow_medium_bricks"] and (plates > 1 or (plates and cap_overrun(result[3]))):
+        if st["allow_medium_bricks"] and (plates > 1 or (plates and cap_overrun(result.counted))):
             taller = plan_layers(zs, last_tower, end_layer, settings, gap, height_layer_cost, planning_limit,
                                  plates_between_levels=False)
             if taller[0]:
@@ -2593,9 +2779,11 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if constraint_rank(trial) < constraint_rank(result):
             selected, result, selected_guard = trial_schedule, trial, trial_guard
             selected[2].append("used a larger starting layout to fit the selected limits")
+    if prefer_smaller and not any(constraint_rank(result)):
+        selected, result, selected_guard = try_smaller_levels(selected, result, selected_guard)
     guard = selected_guard
     specs, elements, notes = selected
-    jobs, elem_cells, worst, total, allowed, scaf_cells = result
+    jobs, elem_cells, worst = result.jobs, result.bricks, result.worst
     decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
     if any(spec.region == "studs" and spec.elem not in decked and elem_cells[spec.elem] for spec in specs.values()):
         raise Skip("These settings leave no printable top underneath the studs",
@@ -2632,11 +2820,11 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
                    title="The prime tower needs more room",
                    next_step="Try a larger prime tower, then slice and export again.",
                    details=purge_layer_report(li, capacity))
-    if cap_overrun(total):
-        raise Skip("The bricks would use more filament than your Extra filament setting allows",
-                   title="Extra filament limit is too low",
-                   next_step="Raise Extra filament or set it to Auto, then export again.",
-                   details=f"Tested brick tower: {(total + retained_e) * to_g:.2f} g. "
+    if cap_overrun(result.counted):
+        raise Skip("The tower would use more filament than your Extra tower filament setting allows",
+                   title="Extra tower filament limit is too low",
+                   next_step="Raise Extra tower filament or set it to Auto, then export again.",
+                   details=f"Filament counted toward the limit: {(result.counted + retained_e) * to_g:.2f} g. "
                            f"Limit ({extra_percent}% extra): {(tower_limit + retained_e) * to_g:.2f} g. "
                            f"Stock prime tower: {budget_e * to_g:.2f} g.")
 
@@ -2662,12 +2850,49 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     max_purge_f = st["max_purge_speed"] * 60
     live_jobs = {}
 
+    def purge_starts(li):
+        starts = []
+        used = 0.0
+        for b in by_layer.get(li, ()):
+            entering = True
+            for i in range(b.start, b.end):
+                if i in tool_change_lines:
+                    entering = True
+                mv = block_moves.get(i)
+                if mv and mv["eff"] > 1e-9 and classify(mv) == "pour":
+                    if entering:
+                        starts.append(used)
+                        entering = False
+                    used += mv["eff"]
+        return starts
+
+    def stud_rim_starts(job, paths, starts):
+        index = hits = 0
+        used = 0.0
+        for pid, _, _, _, _, length, epm, _ in job.segs:
+            used += length * epm
+            while index < len(starts) and starts[index] < used - 1e-9:
+                hits += paths[pid].surface == "stud"
+                index += 1
+        return hits
+
     def get_job(li):
         sp_ = specs[li]
         em.min_hop = (max(0.0, sp_.spacer_z - sp_.z - sp_.t) + 0.15) if sp_.spacer else 0.0
         if li not in live_jobs:
             paths, k = jobs[li]
-            live_jobs[li] = LayerJob(order_paths(paths), fil_area, k)
+            ordered = order_paths(paths)
+            job = LayerJob(ordered, fil_area, k, z_offset=tower_z_offset)
+            if sp_.region == "studs" and any(p.surface == "stud" and not p.after_purge for p in paths):
+                # If purge has to cross the rims, choose the order with fewer starts on them.
+                starts = purge_starts(li)
+                hits = stud_rim_starts(job, ordered, starts)
+                if hits:
+                    ordered = order_paths(paths, stud_rims_last=True)
+                    trial = LayerJob(ordered, fil_area, k, z_offset=tower_z_offset)
+                    if stud_rim_starts(trial, ordered, starts) < hits:
+                        job = trial
+            live_jobs[li] = job
         return live_jobs[li]
 
     def stream_retracted():
@@ -2761,7 +2986,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         if drop:
             out[start:] = [ln for k, ln in enumerate(seg) if k not in drop]
 
-    def complete(li, retract_level, fw_retracted, wipe_steps=()):
+    def complete(li, retract_level, fw_retracted, wipe_steps=(), feed=None):
         job = get_job(li)
         if job.done():
             return
@@ -2773,7 +2998,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
         elif retract_level < -1e-6:
             prime_f = (em._r("despeed", 0) or em._r("speed", 30)) * 60 if wipe_steps else 2400
             em.e_only(-retract_level, prime_f)
-        job.finish(em, first_f if (li == 0 or specs[li].elem_first) else brick_f)
+        job.finish(em, feed or (first_f if (li == 0 or specs[li].elem_first) else brick_f))
         if fw_retracted:
             em.w("G10")
         if wipe_steps:
@@ -2783,9 +3008,46 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             em.e_only(retract_level, 2400)
         em.stream_ret = fw_retracted or retract_level < -1e-6
 
+    post_jobs = [li for li in range(post_first, len(zs)) if li in jobs and jobs[li][0]]
+    slow_time = flist("slow_down_layer_time", 0.0)
+    slow_min = flist("slow_down_min_speed", 10.0)
+
+    def post_feed(job):
+        # With nothing else to print, slow down so each tower layer can cool.
+        def pick(values):
+            return values[orig.tool] if 0 <= orig.tool < len(values) else values[0]
+        length = sum(seg[5] for seg in job.segs[job.si:])
+        min_time = pick(slow_time)
+        if min_time <= 0 or length <= 0:
+            return brick_f
+        return min(brick_f, max(length / min_time * 60, pick(slow_min) * 60, 60.0))
+
+    def print_after_model():
+        em.begin(orig)
+        em.w(f"{MARK} BEGIN post-print layers={post_jobs[0]}-{post_jobs[-1]}")
+        em.w(";TYPE:Prime tower")
+        if fan_on and fan_on != fan_now:
+            em.w(fan_on)
+        for li in post_jobs:
+            em.need_entry = True
+            complete(li, orig.retract, orig.fw_retracted, feed=post_feed(get_job(li)))
+        if fan_on and fan_on != fan_now:
+            em.w(fan_now or "M106 S0")
+        # Leave the head above the taller tower, back over the model, for the end G-code.
+        em.settle()
+        safe = max(em.z, em.tower_top + st["z_lift"])
+        em.w(f"G1 Z{safe:.3f} F{em.travel_f:.0f}")
+        em.w(f"G1 X{orig.x:.3f} Y{orig.y:.3f} F{em.travel_f:.0f}")
+        em.x, em.y, em.z = orig.x, orig.y, safe
+        em.sync_e(orig.e)
+        em.w(f"G1 F{orig.f:.0f}")
+        em.w(f"{MARK} END z_restore={safe:.4f} top={em.tower_top:.4f}")
+
     i = 0
     N = len(lines)
     while i < N:
+        if i == post_at and post_jobs:
+            print_after_model()
         if i in finish_at:
             li, feature_tag, steps = finish_at[i]
             em.begin(orig)
@@ -2935,7 +3197,7 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
 
     final = guard_pass(out, guard, st)
 
-    brick_desc, elem_desc = _describe(max(elem_cells, key=len), elements)
+    brick_desc, elem_desc = _describe(elem_cells, elements)
     tower_g = budget_e * to_g
     total_e = finish_e = 0.0
     limiting = (0.0, None, 0.0)
@@ -2951,9 +3213,11 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
             finish_e += used
         need = need_of(li)
         if need > 0:
-            deferred = sum(length * epm for pid, _, _, _, _, length, epm, _ in job.segs
-                           if job.meta[pid][0] == "slope_face")
-            available = base + hidden * (limit_k - 1.0) - deferred
+            finish_z = next((p.z for p in paths if p.after_purge), None)
+            if finish_z is None:
+                available = base + hidden * (limit_k - 1.0)
+            else:
+                available = cap_of([p for p in paths if p.z <= finish_z and not p.after_purge], limit_k)
             utilization = need / available if available > 0 else float("inf")
             if utilization > limiting[0]:
                 limiting = (utilization, li, available)
@@ -2965,11 +3229,17 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     purge_report = ("The tightest purge layer at " + purge_layer_report(limiting_li, available)
                     if limiting_li is not None else "No purge was required by the brick layers.")
     finish_report = f"The top piece used {finish_g:.2f} g after the final purge layer."
+    finishing_outside_limit = extra_percent is not None and extend_top and finish_g >= 0.005
+    if finishing_outside_limit:
+        finish_report += " This finishing filament is outside the Extra tower filament limit."
     extra_report = (f" Used {len(finish_at)} extra tower {'visit' if len(finish_at) == 1 else 'visits'} for the top block."
                     if finish_at else "")
+    if post_jobs:
+        finish_report += (f" {len(post_jobs)} {'layer' if len(post_jobs) == 1 else 'layers'}"
+                          " printed after the model finished.")
     grams = (f"filament: bricks {brick_g:.1f} g vs normal tower {tower_g:.1f} g"
              + (f" ({finish_g:.1f} g of it finishes the top piece)" if finish_g >= 0.1 else ""))
-    msg = (f"Brick tower: {brick_desc} per level; stack = {elem_desc}. {grams}"
+    msg = (f"Brick tower: {brick_desc}; stack = {elem_desc}. {grams}"
            + (f"; worst layer over-extruded {worst[0]*100-100:.0f}%" if worst[0] > 1.0 else "")
            + ("; " + "; ".join(notes) if notes else "")
            + f". {purge_report} {finish_report}{extra_report}"
@@ -2994,10 +3264,13 @@ def process_gcode(text: str, raw_settings: dict | None = None, config_lookup=Non
     piece_count = f"{pieces} {'piece' if pieces == 1 else 'pieces'}"
     if unfinished:
         piece_count += f" ({unfinished} unfinished)"
+    material_summary = f"{abs(extra_g):.2f} g {'less' if extra_g < 0 else 'extra'} vs stock tower"
+    if finishing_outside_limit:
+        material_summary += f" (top finish uses {finish_g:.2f} g outside the limit)"
     overview = (
         piece_count,
         f"{len(levels)} tower {'level' if len(levels) == 1 else 'levels'}",
-        f"{abs(extra_g):.2f} g {'less' if extra_g < 0 else 'extra'} vs stock tower",
+        material_summary,
     )
     piece_totals = [f"{n} × {label}" for label, n in counts.items()]
     short = " · ".join(overview) + "."
@@ -3230,100 +3503,340 @@ def guard_pass(out_lines, rect, st):
 
 
 CONFIG_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OrcaBricks settings</title><style>
-:root{--bg:#ffffff;--fg:#1f2328;--muted:#656d76;--card:#f6f8fa;--line:#d0d7de;--on:#2f7d4f;--field:#ffffff}
-@media (prefers-color-scheme:dark){:root{--bg:#2b2b2b;--fg:#e2e2e2;--muted:#a0a0a0;--card:#333438;--line:#46474c;--on:#5cc489;--field:#3a3a3a}}
-body{font:13px system-ui,sans-serif;margin:18px;color:var(--fg);background:var(--bg)}
-#settings-form{max-width:640px;margin-inline:auto}
-h1{margin:0 0 12px;font-size:18px}
-h3{margin:18px 0 4px;font-size:13px}p.hint{margin:0 0 8px;color:var(--muted)}
-.row{display:flex;gap:8px;align-items:center;margin:6px 0}.sub{color:var(--muted);margin:0 0 6px 26px}
-.filament-limit{max-width:360px;margin-top:12px}
-.filament-limit .row{justify-content:space-between;font-weight:600}
-.filament-limit input{display:block;width:100%;margin:0 0 4px;accent-color:var(--on)}
-.filament-limit output{font-variant-numeric:tabular-nums}
-.piece-options{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;margin-top:18px}
-.piece-options h3{margin-top:0}
-.piece-list,.size-list{border-top:1px solid var(--line)}
-.piece,.size{display:grid;align-items:center;column-gap:10px;padding:4px 6px;border-bottom:1px solid var(--line)}
-.piece{grid-template-columns:54px minmax(0,1fr) 16px;min-height:39px}
-.piece--fixed{grid-template-columns:54px minmax(0,1fr) auto}
-.size{grid-template-columns:52px minmax(0,1fr) 16px;min-height:32px}
-label.piece,.size{cursor:pointer}
-label.piece:hover,.size:hover{background:var(--card)}
-.piece:focus-within,.size:focus-within{outline:2px solid var(--on);outline-offset:-2px}
-.piece input,.piece-fixed,.size input{grid-column:3;grid-row:1;justify-self:end}
-.piece input,.size input{width:16px;height:16px;margin:0;color-scheme:light dark;accent-color:var(--on);cursor:pointer}
-.piece svg{grid-column:1;grid-row:1;width:54px;height:34px;color:var(--on);fill:currentColor}
-.piece input:not(:checked) ~ svg{color:var(--muted)}
-.piece svg .top{opacity:.34}.piece svg .front{opacity:.72}
-.plate-profile{grid-column:1;grid-row:1;justify-self:center;width:25px;height:25px;box-sizing:border-box;
-  border:1px solid currentColor;color:var(--muted);background:var(--card)}
-.plate-profile.round{border-radius:50%}
-.piece input:checked ~ .plate-profile{color:var(--on)}
-.piece-copy{grid-column:2;grid-row:1}
-.piece-copy small,.piece-fixed{display:block;color:var(--muted);font-size:12px;line-height:1.4}
-.piece-copy small strong{color:var(--fg);font-weight:600}
-.piece-fixed{white-space:nowrap}
-.size-name{grid-column:2;grid-row:1;font-weight:600;font-variant-numeric:tabular-nums}
-.footprint{--stud-pitch:min(10px, calc(52px / var(--stud-cols)), calc(24px / var(--stud-rows)));
-  grid-column:1;grid-row:1;justify-self:center;display:grid;
-  grid-template-columns:repeat(var(--stud-cols),var(--stud-pitch));grid-auto-rows:var(--stud-pitch);place-items:center;
-  color:var(--muted);background:var(--card);outline:1px solid currentColor;outline-offset:-1px}
-.footprint i{width:calc(var(--stud-pitch) * .62);aspect-ratio:1;border-radius:50%;background:currentColor}
-.size input:checked ~ .footprint{color:var(--on)}
-@media (max-width:519px){
-  .piece-options{grid-template-columns:minmax(0,1fr);gap:16px}
-  .size-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+:root {
+  color-scheme: light;
+  --surface: #ffffff;
+  --text: #363636;
+  --muted: #565656;
+  --border: #dedede;
+  --raised: #f4f4f4;
+  --field: #ffffff;
+  --bg: var(--orca-bg, var(--surface));
+  --fg: var(--orca-fg, var(--text));
+  --line: var(--orca-border, var(--border));
+  --dim: var(--orca-muted, var(--muted));
+  --accent: #009688;
+  --action: #00675b;
+  --radius: 4px;
 }
-@media (max-width:300px){.size-list{grid-template-columns:minmax(0,1fr)}}
-.tuning{max-width:640px;margin-top:18px;border-block-end:1px solid var(--line)}
-.tuning details{border-block-start:1px solid var(--line)}
-.tuning summary{padding:10px 0;cursor:pointer;font-weight:600;font-size:14px}
-.tuning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;padding:4px 0 18px}
-.tuning-field{display:grid;grid-template-rows:auto auto 1fr;align-content:start;gap:6px;font-weight:500}
-.tuning-field input[type=number]{box-sizing:border-box;width:100%;max-width:156px;min-height:36px;
-  font:inherit;font-variant-numeric:tabular-nums}
-.tuning-field small{color:var(--muted);font-size:12px;font-weight:400;line-height:1.4}
-@media (max-width:430px){.tuning-grid{grid-template-columns:1fr;gap:12px}}
-input[type=number],select{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:3px 5px}
-button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
-#last-preview{margin:0;flex:none}
-#last-preview:disabled{color:var(--muted);cursor:default}
-.preview-controls{flex-wrap:wrap;margin:12px 0}
-#preview-source{color:var(--muted);overflow-wrap:anywhere}
-#preview-pieces{max-width:640px;padding:0;margin:0 0 12px;list-style:none;border-bottom:1px solid var(--line)}
-#preview-pieces li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;
-  padding:8px 0;border-top:1px solid var(--line);line-height:1.4}
-#preview-pieces li span:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
-#s{margin-left:10px;color:var(--muted)}
-#settings-fields{min-width:0;margin:0;padding:0;border:0}
-.standalone{max-width:760px;margin:32px auto;padding:0 20px 32px;font-size:14px;color-scheme:light dark}
-.standalone #settings-form,.standalone .tuning{max-width:none}
-.standalone .settings-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:8px}
-.standalone h1{font-size:24px;margin:0}
-.standalone h3{font-size:14px}
-#file-actions:not([hidden]){display:flex;flex-wrap:wrap;gap:8px}
-.standalone #file-actions button{min-height:40px;margin:0;padding:6px 12px;border-radius:4px;font-family:inherit;font-size:inherit}
-.standalone #save{color:var(--bg);background:var(--fg);border-color:var(--fg);font-weight:600}
-.standalone #file-actions button:disabled{opacity:.55;cursor:default}
-.standalone #file-actions button:not(:disabled):hover{filter:brightness(.88)}
-.standalone .preview-controls{display:none}
-.standalone #settings-scope{line-height:1.5;overflow-wrap:anywhere}
-.standalone #s{display:block;margin:0 0 18px;overflow-wrap:anywhere}
-.standalone .row input[type=checkbox]{accent-color:var(--on)}
-.standalone .piece,.standalone .size{min-height:44px}
-@media (min-width:650px){
-  .standalone .tower-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px;align-content:start}
-  .standalone .tower-layout{grid-column:2;grid-row:1 / span 2}
-  .standalone .tower-layout h3{margin-top:0}
+:root[data-orca-theme="dark"] {
+  color-scheme: dark;
+  --surface: #2b2b2b;
+  --text: #fafafa;
+  --muted: #b2b3b5;
+  --border: #4a4a51;
+  --raised: #333337;
+  --field: #333337;
 }
-@media (min-width:520px){
-  .standalone .piece-options>div{display:flex;flex-direction:column}
-  .standalone .piece-list,.standalone .size-list{flex:1;display:grid;grid-auto-rows:1fr}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-orca-theme]) {
+    color-scheme: dark;
+    --surface: #2b2b2b;
+    --text: #fafafa;
+    --muted: #b2b3b5;
+    --border: #4a4a51;
+    --raised: #333337;
+    --field: #333337;
+  }
 }
-@media (max-width:600px){
-  .standalone{margin-top:20px;padding-inline:16px}
-  .standalone #file-actions button,.standalone .tuning-field input{min-height:44px}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.4 var(--orca-font, system-ui, sans-serif);
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 18px; }
+h2 { font-size: 15px; margin-bottom: 8px; }
+h3 { font-size: 13px; }
+.hint { color: var(--dim); font-size: 12px; }
+button, input[type=number] {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  color: var(--fg);
+}
+button { min-height: 29px; padding: 4px 10px; background: var(--raised); cursor: pointer; }
+button:hover:not(:disabled) { filter: brightness(0.92); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=checkbox], input[type=range] { accent-color: var(--accent); }
+#settings-form {
+  min-width: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.settings-header { display: none; }
+.settings-tabs {
+  display: flex;
+  flex: none;
+  padding-inline: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-tabs button {
+  min-height: 34px;
+  padding: 5px 11px;
+  color: var(--dim);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+.settings-tabs button[aria-selected=true] {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+  font-weight: 650;
+}
+#settings-scope { flex: none; padding: 5px 12px; overflow-wrap: anywhere; }
+#settings-fields {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 9px 12px 12px;
+  border: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.settings-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--line);
+}
+#restore-defaults, #save {
+  flex: none;
+  min-height: 31px;
+}
+#save {
+  margin-left: auto;
+  color: #ffffff;
+  background: var(--action);
+  border-color: var(--action);
+  font-weight: 650;
+}
+#s { min-width: 0; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.tower-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px; }
+.tower-title h2 { margin: 0; }
+.preview-controls { flex: none; }
+#last-preview { min-height: 27px; padding: 3px 8px; font-size: 12px; }
+#preview-source { margin: 0 0 4px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+#preview-pieces { margin: 0 0 7px; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+#preview-pieces li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+#preview-pieces li span:first-child { color: var(--dim); font-variant-numeric: tabular-nums; }
+.tower-layout { margin-top: 2px; }
+.tower-layout h3, .field-group { padding: 7px 0 4px; }
+.tower-settings .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 29px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+.tower-settings .row input[type=checkbox] { order: 1; width: 14px; height: 14px; margin: 0 0 0 auto; }
+.filament-limit { margin-top: 10px; }
+.filament-limit .row { justify-content: space-between; border-bottom: 0; font-weight: 650; }
+.filament-limit input { display: block; width: 100%; margin: 0; }
+.filament-limit output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.sub, .tuning-field small, #extra-filament-hint { display: none; }
+.setting-tooltip {
+  position: fixed;
+  z-index: 10;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: 0 2px 7px #0004;
+  overflow-wrap: anywhere;
+}
+.piece-options { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 12px; }
+.piece-options h3 { margin-bottom: 3px; }
+.piece-options .hint { margin-bottom: 8px; }
+.piece-list, .size-list { border-top: 1px solid var(--line); }
+.size-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wide-plates { margin-top: 12px; }
+.piece, .size {
+  display: grid;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 35px;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.piece { grid-template-columns: 37px minmax(0, 1fr) 16px; }
+.piece--fixed { grid-template-columns: 37px minmax(0, 1fr) auto; }
+.size { grid-template-columns: 37px minmax(0, 1fr) 16px; }
+label.piece, .size { cursor: pointer; }
+label.piece:hover, .size:hover { background: var(--raised); }
+.piece:focus-within, .size:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.piece input, .piece-fixed, .size input { grid-column: 3; grid-row: 1; justify-self: end; }
+.piece input, .size input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.piece svg { grid-column: 1; grid-row: 1; width: 37px; height: 31px; color: var(--accent); fill: currentColor; }
+.piece input:not(:checked) ~ svg { color: var(--dim); }
+.piece svg .top { opacity: .34; }
+.piece svg .front { opacity: .72; }
+.plate-profile {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  width: 25px;
+  height: 25px;
+  border: 1px solid currentColor;
+  color: var(--dim);
+  background: var(--raised);
+}
+.plate-profile.round { border-radius: 50%; }
+.piece input:checked ~ .plate-profile { color: var(--accent); }
+.piece-copy { grid-column: 2; grid-row: 1; overflow-wrap: anywhere; }
+.piece-copy small:not(:has(strong)), .wide-plates .piece-copy small { display: none; }
+.piece-copy small:has(strong) { display: block; font-size: 0; }
+.piece-copy small strong, .piece-fixed { color: var(--dim); font-size: 12px; }
+.piece-fixed { text-align: right; }
+.size-name { grid-column: 2; grid-row: 1; font-weight: 600; font-variant-numeric: tabular-nums; }
+.footprint {
+  --stud-pitch: min(10px, calc(37px / var(--stud-cols)), calc(24px / var(--stud-rows)));
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  display: grid;
+  grid-template-columns: repeat(var(--stud-cols), var(--stud-pitch));
+  grid-auto-rows: var(--stud-pitch);
+  place-items: center;
+  color: var(--dim);
+  background: var(--raised);
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+.footprint i { width: calc(var(--stud-pitch) * .62); aspect-ratio: 1; border-radius: 50%; background: currentColor; }
+.size input:checked ~ .footprint { color: var(--accent); }
+.tuning details { border-top: 1px solid var(--line); }
+.tuning summary { min-height: 32px; padding: 6px 4px; cursor: pointer; font-weight: 650; }
+.tuning-grid { padding-bottom: 5px; }
+.tuning-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+input[type=number] {
+  width: 100%;
+  min-width: 0;
+  min-height: 27px;
+  padding: 3px 7px;
+  background: var(--field);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.standalone {
+  --editor-padding: clamp(14px, 2.6vw, 30px);
+  font-size: 15px;
+}
+.standalone #settings-form {
+  max-width: 1180px;
+  margin-inline: auto;
+  background: var(--bg);
+}
+.standalone .settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px var(--editor-padding) 8px;
+}
+.standalone h1 { font-size: clamp(21px, 3vw, 27px); }
+.standalone h2 { font-size: 18px; margin-bottom: 12px; }
+.standalone .tower-title h2 { margin-bottom: 0; }
+.standalone h3 { font-size: 15px; }
+.standalone :is(.hint, #s) { font-size: 13px; }
+.standalone :is(#settings-scope, .settings-tabs, #settings-fields, .settings-footer) { padding-inline: var(--editor-padding); }
+.standalone .settings-tabs button { min-height: 42px; }
+.standalone #settings-fields { padding-block: 16px 20px; }
+.standalone .settings-footer { padding-block: 10px; }
+.standalone :is(#file-actions button, #save) { min-height: 36px; padding-inline: 14px; }
+.standalone :is(.tower-settings .row, .piece, .size, .tuning summary) { min-height: 41px; }
+.standalone .tower-settings input[type=checkbox] { width: 16px; height: 16px; }
+.standalone .tuning-field { grid-template-columns: minmax(0, 1fr) 100px; }
+.standalone input[type=number] { min-height: 35px; font-size: 16px; }
+#file-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
+.standalone .preview-controls { display: none; }
+@media (min-width: 680px) and (min-height: 480px) {
+  .standalone {
+    --editor-margin: clamp(16px, 4vh, 40px);
+    padding: var(--editor-margin) var(--editor-padding);
+    background: var(--raised);
+  }
+  .standalone #settings-form {
+    height: auto;
+    max-height: calc(100vh - 2 * var(--editor-margin));
+    max-height: calc(100dvh - 2 * var(--editor-margin));
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+}
+@media (min-width: 860px) {
+  .standalone :is(.tower-settings, #settings-print > .tuning-grid, #settings-fit .tuning-grid) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--editor-padding);
+    align-items: start;
+  }
+  .standalone .tower-layout { margin-top: 0; }
+  .standalone .tower-layout h3 { margin-bottom: 7px; padding: 0; font-size: 18px; }
+  .standalone .piece-options { gap: var(--editor-padding); }
+}
+@media (max-width: 465px) {
+  body:not(.standalone) .settings-footer { flex-wrap: wrap; row-gap: 4px; }
+  body:not(.standalone) #s { order: 1; flex-basis: 100%; }
+  body:not(.standalone) #s:empty { display: none; }
+  .settings-tabs { padding-inline: 2px; }
+  .settings-tabs button { flex: 1; padding-inline: 3px; }
+  .piece-options { gap: 9px; }
+  .piece { grid-template-columns: 23px minmax(0, 1fr) 14px; padding-inline: 2px; }
+  .piece--fixed { grid-template-columns: 23px minmax(0, 1fr) auto; }
+  .piece svg { width: 23px; }
+  .plate-profile { width: 18px; height: 18px; }
+  .size { grid-template-columns: 20px minmax(0, 1fr) 13px; gap: 2px; padding-inline: 2px; }
+  .size input { width: 13px; height: 13px; }
+  .size-name { font-size: 12px; }
+  .footprint { --stud-pitch: min(5px, calc(20px / var(--stud-cols))); }
+  .standalone .settings-tabs { padding-inline: 4px; }
+  .standalone .settings-tabs button { font-size: 13px; }
+  .standalone .piece-options { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .standalone .size-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .standalone .tuning-field { grid-template-columns: minmax(0, 1fr) 82px; }
+}
+@media (max-width: 330px) {
+  .size-list { grid-template-columns: minmax(0, 1fr); }
+  .settings-tabs button { font-size: 12px; }
+  .tuning-field { grid-template-columns: minmax(0, 1fr) 72px; }
+}
+@media (max-height: 320px) {
+  .standalone #settings-form { height: auto; min-height: 100dvh; }
+  .standalone #settings-fields { overflow: visible; }
+  .standalone .settings-footer { position: sticky; bottom: 0; z-index: 1; background: var(--bg); }
+}
+@media (max-height: 220px) {
+  body:not(.standalone) #settings-scope:not([data-read-only]) { display: none; }
 }
 </style></head><body class="__PAGE_CLASS__">
 <form id="settings-form" novalidate>
@@ -3335,36 +3848,48 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
 </div>
 </header>
 <p id="settings-scope" class="hint" hidden></p>
+<nav class="settings-tabs" role="tablist" aria-label="OrcaBricks settings sections">
+  <button type="button" role="tab" id="tab-tower" aria-controls="settings-tower" aria-selected="true">Tower</button>
+  <button type="button" role="tab" id="tab-pieces" aria-controls="settings-pieces" aria-selected="false" tabindex="-1">Pieces</button>
+  <button type="button" role="tab" id="tab-fit" aria-controls="settings-fit" aria-selected="false" tabindex="-1">Fit &amp; support</button>
+  <button type="button" role="tab" id="tab-print" aria-controls="settings-print" aria-selected="false" tabindex="-1">Print &amp; travel</button>
+</nav>
 <fieldset id="settings-fields" aria-label="Brick tower options">
+<section class="settings-panel" id="settings-tower" role="tabpanel" aria-labelledby="tab-tower">
 <div class="tower-settings">
 <div>
+<div class="tower-title">
+  <h2>Tower setup</h2>
+  <span class="preview-controls" title="Export or send G-code to generate a brick preview.">
+    <button type="button" id="last-preview" aria-controls="preview-pieces" aria-describedby="preview-source" aria-expanded="false" disabled>Last brick preview</button>
+  </span>
+</div>
+<p class="hint" id="preview-source" hidden>Export or send G-code with OrcaBricks enabled to see a preview here.</p>
+<ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
 <label class="row"><input type="checkbox" id="enabled"> <b>Build bricks from the prime tower</b></label>
 <label class="row"><input type="checkbox" id="allow_mixed_materials"> Allow mixed materials</label>
-<p class="sub">Off: the normal tower is kept when the print mixes filaments that may not stick to each other (for example PLA + PETG, or soluble supports).</p>
-
-<div class="row preview-controls">
- <button type="button" id="last-preview" aria-controls="preview-pieces" aria-describedby="preview-source" aria-expanded="false" disabled>Last brick preview</button>
- <span id="preview-source">Export G-code with OrcaBricks enabled to see a preview here.</span>
-</div>
-<ul id="preview-pieces" aria-label="Brick pieces by level, bottom to top" hidden></ul>
+<p class="sub">When this is off, OrcaBricks keeps the stock tower for mixed materials such as PLA and PETG or soluble supports.</p>
 </div>
 
 <div class="tower-layout">
 <h3>Tower layout</h3>
 <label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
-<p class="sub" id="size-order-hint">Favour smaller pieces when layouts cover the same space, and try smaller sizes first when replacing scaffold.</p>
+<p class="sub" id="size-order-hint">Try smaller pieces on individual levels where they can cover the same area and handle the purge.</p>
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
-<p class="sub" id="finish-hint">Use extra filament to finish the top layer.</p>
+<p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
-<p class="sub">Rotation needs a gap between levels and can use more filament for support.</p>
-</div>
+<p class="sub">Rotation needs a gap between levels. Auto allows extra filament for support. A percentage limit includes this support.</p>
 <div class="filament-limit">
-  <div class="row"><label for="extra_filament_percent">Extra filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
+  <div class="row"><label for="extra_filament_percent">Extra tower filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
   <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
-  <p class="hint" id="extra-filament-hint">Maximum extra for the whole tower, as a percentage of the stock tower. Auto uses the default planning rules.</p>
+  <p class="hint" id="extra-filament-hint">Allows extra filament across the whole tower within the same allowed footprint. The percentage is based on how much filament the stock prime tower uses. Auto uses OrcaBricks’ default planning rules.</p>
 </div>
 </div>
+</div>
+</section>
 
+<section class="settings-panel" id="settings-pieces" role="tabpanel" aria-labelledby="tab-pieces" hidden>
+<h2>Piece catalogue</h2>
 <div class="piece-options">
 <div>
 <h3 id="piece-types">Piece types</h3>
@@ -3426,6 +3951,16 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
   </svg>
   <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Matching small rounds can stack on circular spacer caps.</small></span>
  </label>
+</div>
+</div>
+
+<div>
+<h3 id="size-title">Piece sizes</h3>
+<p class="hint" id="size-hint">Choose at least one size.</p>
+<div class="size-list" id="sizes" role="group" aria-labelledby="size-title" aria-describedby="size-hint"></div>
+<div class="wide-plates">
+<h3 id="wide-plates-title">Top-level plates</h3>
+<div class="piece-list" role="group" aria-labelledby="wide-plates-title">
  <label class="piece">
   <input type="checkbox" id="allow_4x4_plates" aria-labelledby="large-plate-name" aria-describedby="large-plate-desc">
   <span class="plate-profile" aria-hidden="true"></span>
@@ -3438,14 +3973,12 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
  </label>
 </div>
 </div>
-
-<div>
-<h3 id="size-title">Piece sizes</h3>
-<p class="hint" id="size-hint">Choose at least one size.</p>
-<div class="size-list" id="sizes" role="group" aria-labelledby="size-title" aria-describedby="size-hint"></div>
 </div>
 </div>
+</section>
 
+<section class="settings-panel" id="settings-fit" role="tabpanel" aria-labelledby="tab-fit" hidden>
+<h2>Fit and support</h2>
 <div class="tuning">
   <details open>
     <summary>Breakaway</summary>
@@ -3476,29 +4009,44 @@ button{margin-top:16px;padding:6px 18px;border-radius:6px;border:1px solid var(-
     <div class="tuning-grid">
       <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
       <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
-      <label class="tuning-field">Extra filament for replacing scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>How much extra filament can be used to turn support into bricks. The overall filament limit still applies.</small></label>
+      <label class="tuning-field">Extra filament for replacing scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>Extra grams available to replace scaffold with bricks in Auto. A percentage limit applies instead.</small></label>
       <label class="tuning-field">Max flow on hidden lines<input type="number" step="0.01" id="max_hidden_flow" required><small>1.5 = 150%.</small></label>
     </div>
   </details>
-  <details>
-    <summary>Print and travel</summary>
-    <div class="tuning-grid">
-      <label class="tuning-field">Line width (mm)<input type="number" step="0.01" id="line_width" required></label>
-      <label class="tuning-field">Minimum brim loops<input type="number" step="1" id="brim_loops" required></label>
-      <label class="tuning-field">Brick speed (mm/s)<input type="number" step="0.1" id="brick_speed" required></label>
-      <label class="tuning-field">First layer speed (mm/s)<input type="number" step="0.1" id="first_layer_speed" required></label>
-      <label class="tuning-field">Bridge and cap speed (mm/s)<input type="number" min="0" step="0.1" id="bridge_speed" required><small>Also caps socket entrance speed. 0 uses first layer speed.</small></label>
-      <label class="tuning-field">Max purge speed (mm/s)<input type="number" min="1" step="0.1" id="max_purge_speed" required></label>
-      <label class="tuning-field">Fallback travel speed (mm/s)<input type="number" min="1" step="0.1" id="travel_speed" required><small>Used when the sliced file gives no travel speed.</small></label>
-      <label class="tuning-field">Lift above printed bricks (mm)<input type="number" min="0.01" step="0.01" id="z_lift" required></label>
-      <label class="tuning-field">Gap between bricks (mm)<input type="number" min="0" step="0.01" id="brick_gap" required></label>
-      <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>Use when there is room around the tower.</small></label>
-    </div>
-  </details>
 </div>
+</section>
+
+<section class="settings-panel" id="settings-print" role="tabpanel" aria-labelledby="tab-print" hidden>
+<h2>Print and travel</h2>
+<div class="tuning-grid">
+<div>
+  <h3 class="field-group">First layer</h3>
+  <label class="tuning-field">Minimum brim loops<input type="number" step="1" id="brim_loops" required></label>
+  <label class="tuning-field">First layer speed (mm/s)<input type="number" step="0.1" id="first_layer_speed" required></label>
+  <label class="tuning-field">Tower Z offset (mm)<input type="number" step="0.01" id="tower_z_offset" required></label>
+  <h3 class="field-group">Extrusion</h3>
+  <label class="tuning-field">Line width (mm)<input type="number" step="0.01" id="line_width" required></label>
+  <label class="tuning-field">Brick speed (mm/s)<input type="number" step="0.1" id="brick_speed" required></label>
+  <label class="tuning-field">Bridge and cap speed (mm/s)<input type="number" min="0" step="0.1" id="bridge_speed" required><small>Also caps socket entrance speed. 0 uses first layer speed.</small></label>
+  <label class="tuning-field">Max purge speed (mm/s)<input type="number" min="1" step="0.1" id="max_purge_speed" required></label>
+</div>
+<div>
+  <h3 class="field-group">Travel and footprint</h3>
+  <label class="tuning-field">Fallback travel speed (mm/s)<input type="number" min="1" step="0.1" id="travel_speed" required><small>Used when the sliced file gives no travel speed.</small></label>
+  <label class="tuning-field">Lift above printed bricks (mm)<input type="number" min="0.01" step="0.01" id="z_lift" required></label>
+  <label class="tuning-field">Gap between bricks (mm)<input type="number" min="0" step="0.01" id="brick_gap" required></label>
+  <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>Use when there is room around the tower.</small></label>
+</div>
+</div>
+</section>
 </fieldset>
-<button type="button" id="save" disabled>Save</button><span id="s" role="status"></span>
+<footer class="settings-footer">
+  <button type="button" id="restore-defaults" hidden disabled>Restore defaults</button>
+  <span id="s" role="status"></span>
+  <button type="button" id="save" disabled>Save defaults</button>
+</footer>
 </form>
+<div class="setting-tooltip" id="orca-setting-help" aria-hidden="true" hidden></div>
 <script>
 const D = __DEFAULTS__;
 const lastPreview = __LAST_PREVIEW__;
@@ -3506,7 +4054,9 @@ if (lastPreview) {
   const [filename, levels] = lastPreview;
   const button = document.getElementById('last-preview');
   const list = document.getElementById('preview-pieces');
-  document.getElementById('preview-source').textContent = filename || 'Last successful brick plan';
+  const source = document.getElementById('preview-source');
+  source.textContent = filename || 'Last successful brick plan';
+  button.closest('.preview-controls').removeAttribute('title');
   for (const [level, pieces] of levels) {
     const row = document.createElement('li');
     const number = document.createElement('span');
@@ -3519,6 +4069,7 @@ if (lastPreview) {
   button.disabled = false;
   button.addEventListener('click', () => {
     list.hidden = !list.hidden;
+    source.hidden = list.hidden;
     button.setAttribute('aria-expanded', String(!list.hidden));
   });
 }
@@ -3527,6 +4078,8 @@ const ids = Object.keys(D);
 const host = window.orca;
 const standalone = document.body.classList.contains('standalone');
 const form = document.getElementById('settings-form');
+const fields = document.getElementById('settings-fields');
+const restore = document.getElementById('restore-defaults');
 const save = document.getElementById('save');
 const status = document.getElementById('s');
 const scopeNote = document.getElementById('settings-scope');
@@ -3538,6 +4091,161 @@ let savedSizes = [];
 let loaded = false;
 let pendingSave = null;
 let saveTimer;
+
+const tabs = [...form.querySelectorAll('[role=tab]')];
+const tooltip = document.getElementById('orca-setting-help');
+const footer = form.querySelector('.settings-footer');
+let activeHelp = null;
+let helpPinned = false;
+let helpTimer;
+
+function selectTab(selected) {
+  closeHelp();
+  for (const tab of tabs) {
+    const active = tab === selected;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+  }
+  fields.scrollTop = 0;
+}
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener('click', () => selectTab(tab));
+  tab.addEventListener('keydown', event => {
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[next]);
+    tabs[next].focus();
+  });
+}
+
+function closeHelp() {
+  clearTimeout(helpTimer);
+  activeHelp = null;
+  helpPinned = false;
+  tooltip.hidden = true;
+}
+
+function positionHelp() {
+  if (!activeHelp) return;
+  const trigger = activeHelp.row.getBoundingClientRect();
+  const region = fields.getBoundingClientRect();
+  const pane = form.getBoundingClientRect();
+  const left = Math.max(6, pane.left + 6);
+  const right = Math.min(innerWidth - 6, pane.right - 6);
+  const top = Math.max(6, pane.top + 6);
+  const bottom = Math.min(innerHeight - 6, footer.getBoundingClientRect().top - 6);
+  if (trigger.bottom <= Math.max(top, region.top) || trigger.top >= Math.min(bottom, region.bottom) || bottom <= top) {
+    closeHelp();
+    return;
+  }
+  tooltip.style.maxWidth = `${Math.min(300, right - left)}px`;
+  const box = tooltip.getBoundingClientRect();
+  const below = trigger.bottom + 5;
+  const above = trigger.top - box.height - 5;
+  const fitsBelow = below + box.height <= bottom;
+  tooltip.style.pointerEvents = fitsBelow || above >= top ? '' : 'none';
+  tooltip.style.left = `${Math.max(left, Math.min(trigger.left, right - box.width))}px`;
+  tooltip.style.top = `${fitsBelow ? below : Math.max(top, above)}px`;
+}
+
+function openHelp(entry, pin = false) {
+  clearTimeout(helpTimer);
+  if (activeHelp === entry && helpPinned && !pin) return;
+  activeHelp = entry;
+  helpPinned = pin;
+  tooltip.textContent = entry.description;
+  tooltip.hidden = false;
+  positionHelp();
+}
+
+function scheduleHelpClose() {
+  clearTimeout(helpTimer);
+  helpTimer = setTimeout(() => {
+    if (activeHelp && !helpPinned && !activeHelp.row.matches(':hover')
+        && !activeHelp.control.matches(':focus-visible') && !tooltip.matches(':hover')) closeHelp();
+  }, 150);
+}
+
+function addSettingHelp(control, row, description) {
+  if (!control.hasAttribute('aria-describedby')) {
+    const note = document.createElement('span');
+    note.id = `setting-note-${control.id}`;
+    note.textContent = description;
+    note.hidden = true;
+    row.after(note);
+    control.setAttribute('aria-describedby', note.id);
+  }
+  const entry = {control, row, description};
+  row.addEventListener('pointerenter', event => {
+    if (event.pointerType !== 'touch') openHelp(entry);
+  });
+  row.addEventListener('pointerleave', scheduleHelpClose);
+  row.addEventListener('pointerup', event => {
+    if (event.pointerType === 'touch') openHelp(entry, true);
+  });
+  control.addEventListener('focus', () => {
+    if (control.matches(':focus-visible')) openHelp(entry);
+  });
+  control.addEventListener('blur', scheduleHelpClose);
+}
+
+const fieldHelp = {
+  breakaway_gap: 'Clearance between stacked levels so the spacer can release. Finer layers can reduce the actual gap.',
+  spacer_clearance: 'Base side clearance for the breakaway spacer around the studs.',
+  stud_diameter: 'Diameter of the top studs. The socket size also uses this dimension.',
+  stud_height: 'Height of each stud above the piece.',
+  stud_tip_radius: 'Rounds the top edge of a stud so it can slide into its socket.',
+  stud_clearance: 'Extra space per side around each stud inside its socket.',
+  socket_depth: 'Depth of the recesses on the underside of each piece.',
+  deck_thickness: 'Thickness of the top surface beneath the studs.',
+  line_width: 'Extrusion width used for most brick and spacer paths.',
+  brim_loops: 'Minimum number of loops around the tower on the bed.',
+  brick_speed: 'Target speed for printing the brick between purge moves.',
+  first_layer_speed: 'Speed limit for the first layer of each piece, including the layer on the bed.',
+  tower_z_offset: 'Adds to the slicer’s Z offset for the whole tower. A negative value like −0.05 mm brings it closer to the bed.',
+  max_purge_speed: 'Upper speed limit while dispensing purge material onto the tower.',
+  z_lift: 'How far the nozzle lifts to travel above the printed tower.',
+  brick_gap: 'Horizontal gap between neighbouring pieces on the same level.',
+};
+
+for (const control of form.querySelectorAll('.tower-settings input[type=checkbox]')) {
+  const label = control.closest('label');
+  const description = label.nextElementSibling?.matches('.sub') ? label.nextElementSibling.textContent :
+    'Uses the prime tower to print bricks when you export or send G-code.';
+  addSettingHelp(control, label, description);
+}
+addSettingHelp(extraFilament, form.querySelector('.filament-limit'),
+  document.getElementById('extra-filament-hint').textContent);
+for (const control of form.querySelectorAll('.tuning-field input')) {
+  const label = control.closest('label');
+  const description = fieldHelp[control.id] ?? label.querySelector('small')?.textContent;
+  if (description) addSettingHelp(control, label, description);
+}
+for (const control of form.querySelectorAll('.piece input')) {
+  const label = control.closest('label');
+  addSettingHelp(control, label, label.querySelector('.piece-copy small').textContent);
+}
+tooltip.addEventListener('pointerenter', () => clearTimeout(helpTimer));
+tooltip.addEventListener('pointerleave', scheduleHelpClose);
+document.addEventListener('pointerdown', event => {
+  if (activeHelp && !activeHelp.row.contains(event.target) && !tooltip.contains(event.target)) closeHelp();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && activeHelp) {
+    closeHelp();
+    event.preventDefault();
+  }
+});
+document.addEventListener('scroll', positionHelp, {capture: true});
+window.addEventListener('resize', positionHelp);
 
 function parseConfig(config) {
   const value = typeof config === 'string' ? JSON.parse(config || '{}') : config;
@@ -3649,11 +4357,17 @@ function read() {
   return config;
 }
 
-function updateSaveButton() {
+function updatePluginActions() {
   const context = host?.getContext?.() ?? {};
   const preset = context.scope === 'preset';
   save.disabled = !loaded || pendingSave !== null || context.readOnly === true;
-  save.textContent = preset ? 'Apply to preset' : 'Save';
+  save.textContent = preset ? 'Apply to preset' : 'Save defaults';
+  const useGlobal = preset && typeof host?.restoreDefaults === 'function';
+  restore.hidden = false;
+  restore.disabled = save.disabled || (useGlobal && context.hasPresetOverride === false);
+  restore.textContent = useGlobal ? 'Use global defaults' : 'Restore defaults';
+  restore.title = useGlobal ? 'Remove this preset’s OrcaBricks settings and follow the global defaults.'
+    : 'Restore the built-in OrcaBricks settings on all tabs.';
   if (context.readOnly) {
     scopeNote.textContent = 'This preset is read-only. Use an editable Process preset or set defaults under Plugins.';
   } else if (preset) {
@@ -3664,6 +4378,7 @@ function updateSaveButton() {
     scopeNote.textContent = '';
   }
   scopeNote.hidden = !scopeNote.textContent;
+  scopeNote.toggleAttribute('data-read-only', context.readOnly === true);
 }
 
 function sameSettings(a, b) {
@@ -3673,7 +4388,7 @@ function sameSettings(a, b) {
 function finishSaving(message) {
   clearTimeout(saveTimer);
   pendingSave = null;
-  updateSaveButton();
+  updatePluginActions();
   status.textContent = message;
 }
 
@@ -3688,7 +4403,8 @@ function receiveConfig(raw) {
   if (pendingSave === null) {
     fill(config);
     loaded = true;
-    updateSaveButton();
+    status.textContent = '';
+    updatePluginActions();
     return;
   }
   // The host echoes the configuration after it accepts it.
@@ -3703,6 +4419,8 @@ function receiveConfig(raw) {
 function checkedConfig() {
   const invalid = [...form.querySelectorAll('input[type=number]')].find(el => !validNumber(el));
   if (!invalid) return read();
+  const panel = invalid.closest('.settings-panel');
+  selectTab(document.getElementById(panel.getAttribute('aria-labelledby')));
   const section = invalid.closest('details');
   if (section) section.open = true;
   status.textContent = 'Check the highlighted value.';
@@ -3712,7 +4430,6 @@ function checkedConfig() {
 
 function useConfigFiles() {
   const actions = document.getElementById('file-actions');
-  const fields = document.getElementById('settings-fields');
   const open = document.getElementById('open-config');
   const reset = document.getElementById('reset-settings');
   const localEditor = document.body.classList.contains('local-editor');
@@ -3748,7 +4465,6 @@ function useConfigFiles() {
     }
   }
 
-  actions.append(save);
   actions.hidden = false;
   save.textContent = 'Save changes';
   if (!localEditor) {
@@ -3756,7 +4472,6 @@ function useConfigFiles() {
       : 'Open this page in Chrome or Edge to edit a local settings file.';
   }
   scopeNote.hidden = false;
-  scopeNote.after(status);
   fill({});
   setBusy(false);
 
@@ -3847,13 +4562,31 @@ if (standalone) {
 }
 
 form.addEventListener('input', () => { status.textContent = ''; });
+restore.addEventListener('click', () => {
+  if (restore.disabled) return;
+  closeHelp();
+  status.textContent = '';
+  if (typeof host.restoreDefaults === 'function') {
+    // Orca confirms the reset and sends the effective settings back through onConfig.
+    try {
+      host.restoreDefaults();
+    } catch {
+      status.textContent = 'Could not restore defaults.';
+    }
+  } else {
+    // Older hosts can still load the built-in values for review before saving.
+    fill({...saved, ...D});
+    status.textContent = 'Defaults loaded. Changes are unsaved.';
+  }
+});
+
 // OrcaSlicer's configuration iframe allows scripts but blocks form submission.
 if (!standalone) save.addEventListener('click', () => {
   if (save.disabled) return;
   const config = checkedConfig();
   if (!config) return;
   pendingSave = config;
-  updateSaveButton();
+  updatePluginActions();
   status.textContent = 'Saving…';
   saveTimer = setTimeout(() => finishSaving('OrcaSlicer did not confirm the save. Check the dialog for errors.'), 5000);
   try {
