@@ -62,6 +62,12 @@ OrcaBricks is a work in progress. Contributions are welcome.
 
 OrcaBricks uses the stock prime tower’s footprint and the amount of filament the printer needs to purge on each print layer. It looks for a stack of pieces that fits both. A brick level spans multiple print layers, so one layer with a large purge can affect which pieces fit that whole level.
 
+OrcaBricks tries to get usable pieces out of the filament the stock tower already uses. The brick body is filled only as much as the purge needs, so it can have a lighter grid inside its solid walls and top. Layer heights inside a brick also change a little to make room for a large purge. Stud and socket sizes, spacing and the target brick heights stay the same. Extra filament lets more levels become bricks instead of scaffold.
+
+If the bricks still don’t fit, OrcaBricks grows the tower just enough to make room, up to 1 mm on each side. It leaves at least 1 mm to the model and stays on the bed, and the summary says how much it grew. **Grow tower footprint** counts toward that 1 mm, so setting it to 1 or more turns automatic growth off.
+
+Levels alternate direction so the gaps between pieces don’t line up through the tower. Scaffold follows the same pattern. If a piece can’t turn inside the tower, OrcaBricks picks other sizes that run across the gap.
+
 The planner can use scaffold to support wider pieces above or try a taller stack when several thin plates would create more waste. The tower size, print layer height, and purge amounts affect the result. Pieces can have mixed colours and may need cleanup before they fit together.
 
 ### Setup and saved settings
@@ -81,7 +87,7 @@ Installing and activating the plugin makes **Brick Prime Tower** available to ad
 | **Round** | `allow_round` | Allows 1×1 and 2×2 rounds on upper levels. A solid circular spacer cap lets aligned, matching rounds stack one level farther down. |
 | **4×4 plate** and **Round 4×4 plate** | `allow_4x4_plates`, `allow_round_4x4_plates` | Allows either optional wide top plate. Find both under **Pieces → Top-level plates**. They require **Plate**. |
 | **Finish the top block** | `finish_top_block` | Allows extra tower visits to finish the top piece when the print has suitable later layers, even at **0% Extra tower filament**. When purge continues to the model's last layer, the remaining tower layers print on their own after the model finishes. The tower through the final purge layer still has to fit the cap. |
-| **Rotate alternate brick levels by 90°** | `alternate_levels` | Turns levels where the gap and layout allow it. It can add scaffold. |
+| **Alternate the direction of each level** | `alternate_levels` | Lays pieces and scaffold across the gaps in the level below, like brickwork, so the tower doesn’t stand as separate columns. Levels stay lined up when the limits or tower shape leave no room to cross them. |
 | **Allow mixed materials** | `allow_mixed_materials` | Allows a tower with different filament types. OrcaBricks normally keeps the stock tower when it detects different types that may not bond, such as PLA and PETG. |
 | **Tower Z offset (mm)** | `tower_z_offset` | Under **Print & travel → First layer**, adds a vertical adjustment to the brick tower on top of the slicer’s Z offset. Defaults to `0`. Use `-0.05` or pass `--set tower_z_offset=-0.05` to move the tower 0.05 mm closer to the bed. |
 
@@ -101,7 +107,7 @@ If OrcaBricks skips the conversion or runs into an error, it keeps the original 
 | --- | --- |
 | **Prime tower missing** | Enable **Prime tower** in your slicer and slice the multicolour print again. |
 | **Prime tower is too small** | Enable a smaller brick size or use a wider prime tower. |
-| **The prime tower needs more room** | Try a larger prime tower so the bricks can handle the purge on the busiest layer. |
+| **The prime tower needs more room** | Try a larger prime tower so the bricks can handle the purge on the busiest layer. **Show details** says why growing the tower by up to 1 mm per side didn’t help. |
 | **The prime tower skips layers** | Set the prime tower to print on every layer. If your slicer has **No sparse layers** enabled, turn it off. |
 | **Extra tower filament limit is too low** | Raise **Extra tower filament** or set it to **Auto**. |
 

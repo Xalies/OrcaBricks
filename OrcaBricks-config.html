@@ -373,7 +373,7 @@ input[type=number] {
 <p class="sub" id="size-order-hint">Try smaller pieces on individual levels where they can cover the same area and handle the purge.</p>
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
-<label class="row"><input type="checkbox" id="alternate_levels"> Rotate alternate brick levels by 90°</label>
+<label class="row"><input type="checkbox" id="alternate_levels"> Alternate the direction of each level</label>
 <p class="sub">Rotation needs a gap between levels. Auto allows extra filament for support. A percentage limit includes this support.</p>
 <div class="filament-limit">
   <div class="row"><label for="extra_filament_percent">Extra tower filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
@@ -531,7 +531,7 @@ input[type=number] {
   <label class="tuning-field">Fallback travel speed (mm/s)<input type="number" min="1" step="0.1" id="travel_speed" required><small>Used when the sliced file gives no travel speed.</small></label>
   <label class="tuning-field">Lift above printed bricks (mm)<input type="number" min="0.01" step="0.01" id="z_lift" required></label>
   <label class="tuning-field">Gap between bricks (mm)<input type="number" min="0" step="0.01" id="brick_gap" required></label>
-  <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>Use when there is room around the tower.</small></label>
+  <label class="tuning-field">Grow tower footprint (mm)<input type="number" step="0.01" id="footprint_grow" required><small>If the bricks don't fit, the tower grows up to 1 mm per side on its own.</small></label>
 </div>
 </div>
 </section>
