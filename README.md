@@ -8,6 +8,26 @@ OrcaBricks turns the prime tower from a multicolour print into stackable bricks,
   <em>A multicolour dragon and the brick tower that printed with it.</em>
 </p>
 
+## Manual setup for OrcaSlicer forks and other slicers
+
+Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
+
+1. **Download the files.** Get `OrcaBricks-<version>.zip` from the [latest release](https://github.com/Xalies/OrcaBricks/releases/latest). Extract the whole ZIP into a folder you can write to, such as `C:\OrcaBricks`, and keep the files together.
+2. **Install Python.** You need [Python 3.12 or newer](https://www.python.org/downloads/).
+3. **Find your Python path.** Run the line for your system in a terminal and copy the path it prints.
+
+   * Windows: `py -3 -c "import sys; print(sys.executable)"`
+   * macOS or Linux: `python3 -c "import sys; print(sys.executable)"`
+
+4. **Edit the command.** Put your Python path in the first pair of quotes and your OrcaBricks folder in the other three. Keep the quotes, and keep it all on one line. The `README.txt` in the ZIP has a macOS and Linux example.
+
+5. Slice your multicolour plate, then print or export the G-code. Open `OrcaBricks-preview.html` to see the pieces or why conversion was skipped or failed. Some slicers keep showing the stock tower in their built-in preview.
+
+Keep the launcher window open while editing. If you use a custom JSON path, launch the editor with `--edit-config --config "path/to/settings.json"`.
+
+For direct browser editing, open [OrcaBricks-config.html](OrcaBricks-config.html) in Chrome or Edge and use **Open JSON** to select a settings file.
+
+
 ## Install in OrcaSlicer
 
 These steps use OrcaSlicer 2.5.2 with Python plugin support. Open **Plugins** from the menu beside **File** on Windows or Linux, or **File → Plugins** on macOS. Use the arrow beside the install button to switch between the two install options.
@@ -34,25 +54,6 @@ Check **Activate** for **OrcaBricks Prime Tower** in the Plugins window.
 To reset OrcaBricks, click **Restore defaults** in **Plugins → Config**. OrcaSlicer asks for confirmation, then saves the built-in values for all four tabs. To make one preset follow your global settings again, click **Use global defaults** in that preset’s plugin settings, confirm and save the preset.
 
 Use **Extra tower filament** in **Tower** to cap how much extra filament the whole tower can use within its allowed footprint, or leave it on **Auto**. Turn on **Prefer smaller bricks** if you’d like more small pieces, in a mix of sizes. Hover over a setting or tab to its control for help.
-
-## Manual setup for OrcaSlicer forks and other slicers
-
-Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
-
-1. Install [Python 3.12 or newer](https://www.python.org/downloads/). Save [OrcaBricks_any.py](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks_any.py) and the [default OrcaBricks-settings.json](https://raw.githubusercontent.com/Xalies/OrcaBricks/refs/heads/main/OrcaBricks-settings.json) in the same folder.
-2. On Windows, save [OrcaBricks-Configuration.cmd](OrcaBricks-Configuration.cmd) in that folder and double-click it. It opens your browser with `OrcaBricks-settings.json` loaded. Click **Save changes** to update the file in place. On macOS or Linux, run `python3 OrcaBricks_any.py --edit-config` from the script folder.
-3. In **Prepare**, turn on **Advanced**, open **Others**, and scroll down to **Post-processing scripts**. The field may be in a different place in other slicers.
-4. Paste the Windows example below as one line, replacing the paths with your own and keeping the quotes. The slicer supplies the G-code path automatically.
-
-   ~~~text
-   "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
-   ~~~
-
-5. Slice your multicolour plate, then print or export the G-code. Open `OrcaBricks-preview.html` to see the pieces or why conversion was skipped or failed. Some slicers keep showing the stock tower in their built-in preview.
-
-Keep the launcher window open while editing. If you use a custom JSON path, launch the editor with `--edit-config --config "path/to/settings.json"`.
-
-For direct browser editing, open [OrcaBricks-config.html](OrcaBricks-config.html) in Chrome or Edge and use **Open JSON** to select a settings file.
 
 ## Piece reference
 
