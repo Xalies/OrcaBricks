@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.7.9"
+# version = "0.7.10"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from typing import NamedTuple
 
-PLUGIN_VERSION = "0.7.9"
+PLUGIN_VERSION = "0.7.10"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -53,6 +53,7 @@ DEFAULTS: dict = {
     "max_purge_speed": 150.0,
     "brick_gap": 1.0,
     "breakaway_gap": 0.4,
+    "underside_gap": 0.25,
     "capped_stud_lift": 0.05,
     "spacer_stud_relief": 0.15,
     "spacer_density": 0.25,
@@ -79,6 +80,7 @@ DEFAULTS: dict = {
 TUNING_LIMITS = {
     "extra_filament_percent": (0, 100),
     "brick_gap": (0.0, math.inf),
+    "underside_gap": (0.0, math.inf),
     "spacer_clearance": (0.0, math.inf),
     "travel_speed": (1.0, math.inf),
     "max_purge_speed": (1.0, math.inf),
@@ -110,6 +112,10 @@ BRIDGE_GAP = 1.5
 SMALL_OVERHANG = 0.5
 INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
+PRIME_KINDS = {"fill", "socket", "scaffold", "spacer", "deck", "wall", "stud"}
+PRIME_RUN = 4.5  # Leave a straight run for the short line the slicer prints before it rubs the nozzle.
+PRIME_SPACING = 3.0
+PRIME_MEMORY = 2.0
 NO_LINK = {"stud", "hole", "socket_bridge"}
 
 
@@ -180,6 +186,9 @@ def load_settings(raw: dict | None) -> dict:
         s["finish_top_block"] = old_finish and setting_enabled(raw.get("extra_finish_visits", False))
         if not old_finish:
             s["_stop_at_last_purge"] = True
+    if "underside_gap" not in raw:
+        # Older settings used one gap on both sides, so keep a smaller one they chose.
+        s["underside_gap"] = max(0.0, min(s["underside_gap"], s["breakaway_gap"]))
     return s
 
 
@@ -685,10 +694,67 @@ def socket_entry_paths(x0, y0, x1, y1, studs, r, w, z, t):
     return paths
 
 
+def size_counts(pieces):
+    return Counter((min(nx, ny), max(nx, ny)) for nx, ny in pieces)
+
+
+def size_repeats(counts):
+    """Share of same-size pairs: 1 when every piece matches, lower for a better mix."""
+    total = sum(counts.values())
+    return round(sum(n * n for n in counts.values()) / (total * total), 4) if total else 1.0
+
+
+def mix_bricks(w: float, h: float, sizes, gap: float, *, long_axis=None):
+    """Return layouts that cover the most studs, with the best mix of sizes first."""
+    sizes = sorted(sizes, key=lambda size: size[0] * size[1])
+    # Compare fewer layouts on big towers, where every extra one costs more time.
+    keep = int(min(12, max(3, 300 * PITCH * PITCH / (w * h))))
+    memo = {}
+
+    def rank(items):
+        counts = size_counts((p, q) for (_, _, p, q) in items)
+        return (-sum(p * q for (_, _, p, q) in items), -len(counts), max(counts.values(), default=0), -len(items))
+
+    def solve(W, H):
+        key = (round(W, 2), round(H, 2))
+        if key in memo:
+            return memo[key]
+        found = {}
+
+        def add(items):
+            mix = tuple(sorted(size_counts((p, q) for (_, _, p, q) in items).items()))
+            found.setdefault(mix, items)
+
+        for (a, b) in sizes:
+            for (nx, ny) in sorted({(b, a), (a, b)}):
+                if (long_axis == "x" and nx < ny) or (long_axis == "y" and ny < nx):
+                    continue
+                cw, ch = PITCH * nx + gap, PITCH * ny + gap
+                cx, cy = int((W + gap + 1e-9) // cw), int((H + gap + 1e-9) // ch)
+                if cx < 1 or cy < 1:
+                    continue
+                # A full block keeps the best coverage. Small ones leave room for other sizes.
+                for i, j in sorted({(cx, cy), (1, 1), (min(2, cx), 1), (1, min(2, cy))}):
+                    block = [(m * cw, n * ch, nx, ny) for m in range(i) for n in range(j)]
+                    used_w, used_h = i * cw, j * ch
+                    for right_h, top_w in ((used_h - gap, W), (H, used_w - gap)):
+                        rights = solve(W - used_w, right_h) if W - used_w > PITCH - 1e-6 else [[]]
+                        tops = solve(top_w, H - used_h) if H - used_h > PITCH - 1e-6 else [[]]
+                        for right in rights:
+                            for top in tops:
+                                add(block + [(x + used_w, y, p, q) for (x, y, p, q) in right]
+                                    + [(x, y + used_h, p, q) for (x, y, p, q) in top])
+        memo[key] = sorted(found.values(), key=rank)[:keep] or [[]]
+        return memo[key]
+
+    layouts = solve(w, h)
+    studs = rank(layouts[0])[0]
+    return [items for items in layouts if rank(items)[0] == studs]
+
+
 def pack_bricks(w: float, h: float, sizes, gap: float, *, prefer_smaller=False, long_axis=None):
-    piece_order = 1 if prefer_smaller else -1
     if prefer_smaller:
-        sizes = sorted(sizes, key=lambda size: size[0] * size[1])
+        return mix_bricks(w, h, sizes, gap, long_axis=long_axis)[0]
     memo = {}
 
     def solve(W, H):
@@ -713,7 +779,7 @@ def pack_bricks(w: float, h: float, sizes, gap: float, *, prefer_smaller=False, 
                 items = cells + [(x + used_w, y, p, q) for (x, y, p, q) in right[2]] \
                               + [(x, y + used_h, p, q) for (x, y, p, q) in top[2]]
                 studs = sum(p * q for (_, _, p, q) in items)
-                score = (studs, piece_order * len(items))
+                score = (studs, -len(items))
                 if score > (best[0], best[1]):
                     best = (*score, items)
         memo[key] = best
@@ -736,6 +802,7 @@ class LayerSpec:
     elem: int
     kind: str
     v: float = 0.0  # Halfway through this layer, measured from the brick base.
+    spacer_first: bool = False
     spacer_top: bool = False
     spacer_last: bool = False
     spacer_stud_clearance: float | None = None
@@ -771,7 +838,7 @@ def spacer_hole_radius(spec, st):
     return st["stud_diameter"] / 2 + clearance + st["line_width"] / 2
 
 
-def plan_layers(layers, last_tower, max_layer, settings, gap, fit_height, layer_cost=None, planning_limit=None, *,
+def plan_layers(layers, last_tower, max_layer, settings, gap, under_gap, fit_height, layer_cost=None, planning_limit=None, *,
                 plates_between_levels=True, require_top_plate=False):
     # Fit each brick's body, top and studs to the available slicer layers.
     allow_plates = settings["allow_plates"]
@@ -879,13 +946,14 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, fit_height, layer_
                         s.spacer_stud_clearance = min(outer, inner + remaining * width / 3)
         if spacer_layers:
             spacer_layers[0].spacer_top = True
+            spacer_layers[0].spacer_first = True
         return kind, end, sp
 
     def next_base(sp):
         # Leave room for the cap and the gaps around the spacer.
         last = sp[-1]
         if last.spacer_cap:
-            return last.spacer_z + gap + last.t
+            return last.spacer_z + under_gap + last.t
         return last.z + 2 * gap
 
     if layer_cost is None:
@@ -1080,7 +1148,13 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
         cap_paths = []
         cap_rims = []
         cap_z = sz + t
+        scaffold_t = t
+        if scaffold and spec.spacer_first:
+            # Only bricks need a gap here. Build the scaffold straight up into its spacer.
+            scaffold_t = (sz - z + t) / 2
+            paths += scaffold_paths(scaffold, sz - scaffold_t, scaffold_t, st["scaffold_density"], w, not along_y)
         for piece in [*bricks, *scaffold]:
+            t = spec.t if isinstance(piece, Brick) else scaffold_t
             rx0, ry0, rx1, ry1 = piece.outer
             x0, y0, x1, y1 = rx0 + w, ry0 + w, rx1 - w, ry1 - w
             ties, gaps = spacer_cross_ties(x0, y0, x1, y1, holes, w, along_y, sz, t)
@@ -1111,9 +1185,9 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
             sp_paths += clipped_lines(x0, y0, x1, y1, w / sd, along_y, holes, sz, t, "spacer", bead_w=w, gaps=gaps)
             if spec.spacer_cap:
                 cap_paths.append(Path(rect_loop(rx0 + d, ry0 + d, rx1 - d, ry1 - d),
-                                      cap_z, w, t, "spacer_cap"))
+                                      cap_z, w, spec.t, "spacer_cap"))
                 # Cross the grid underneath so the cap has support along each line.
-                cap_paths += zigzag(x0, y0, x1, y1, w, not along_y, cap_z, t, "spacer_cap")
+                cap_paths += zigzag(x0, y0, x1, y1, w, not along_y, cap_z, spec.t, "spacer_cap")
         # Print the edges and ties first so the short runs have a place to land.
         for group, group_paths in ((-2, spacer_edges), (-4, spacer_ties), (-5, sp_paths),
                                    (-3, cap_paths), (-6, cap_rims)):
@@ -1246,6 +1320,7 @@ class LayerJob:
         # Keep a queue of paths so each purge move can use the next bit of a path.
         self.segs = []
         self.meta = [(p.kind, p.grp, p.after_purge) for p in paths]
+        self.visible = {pid for pid, p in enumerate(paths) if p.surface}
         self.last_pid = None
         for pid, p in enumerate(paths):
             epm = bead_area(p.w, p.t) / fil_area * (k if p.kind in INTERNAL_KINDS else 1.0)
@@ -1305,6 +1380,60 @@ class LayerJob:
 
     def finish(self, em, feed):
         self.pour(em, float("inf"), feed)
+
+    def prime_starts(self):
+        # Points where the rest of the layer can start without printing anything out of turn.
+        if self.done():
+            return
+        z = self.segs[self.si][7]
+        grp = self.meta[self.segs[self.si][0]][1]
+        last_pid = self.segs[self.si][0]
+        for i in range(self.si, len(self.segs)):
+            pid, x0, y0, x1, y1, L, _, seg_z = self.segs[i]
+            if seg_z != z:
+                break
+            kind, g, after_purge = self.meta[pid]
+            first, last_pid = pid != last_pid, pid
+            if (after_purge or kind not in PRIME_KINDS or pid in self.visible
+                    or (kind == "spacer" and g != grp)):
+                continue
+            if kind == "stud":
+                # Start on an inner ring, so the blob stays off the part that has to fit.
+                if first:
+                    yield i, 0.0, x0, y0, kind
+                continue
+            at = L * self.frac if i == self.si else 0.0
+            while at <= L - PRIME_RUN:
+                yield i, at / L, x0 + (x1 - x0) * at / L, y0 + (y1 - y0) * at / L, kind
+                at += 0.5
+
+    def start_at(self, i, frac):
+        def part(seg, a, b):
+            pid, x0, y0, x1, y1, L, epm, z = seg
+            return (pid, x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b,
+                    L * (b - a), epm, z)
+
+        if i == self.si and abs(frac - self.frac) < 1e-9:
+            return
+        rest = self.segs[self.si:]
+        i -= self.si
+        if self.frac > 0:
+            rest[0] = part(rest[0], self.frac, 1.0)
+            if i == 0:
+                frac = (frac - self.frac) / (1.0 - self.frac)
+        pid = rest[i][0]
+        first, last = i, i + 1
+        while first > 0 and rest[first - 1][0] == pid:
+            first -= 1
+        while last < len(rest) and rest[last][0] == pid:
+            last += 1
+        # Print on from here to the end of the path, then go back for the part before it.
+        run = [part(rest[i], frac, 1.0)] + rest[i + 1:last] + rest[first:i]
+        if frac > 0:
+            run.append(part(rest[i], 0.0, frac))
+        self.segs[self.si:] = run + rest[:first] + rest[last:]
+        self.frac = 0.0
+        self.last_pid = None
 
 
 class Emitter:
@@ -1456,6 +1585,29 @@ class Emitter:
         self.wipe_path.append((x, y))
         self.x, self.y = x, y
         self.tower_top = max(self.tower_top, self.z)
+
+    def rub(self, spot, steps):
+        # Follow the slicer's nozzle wipe around the spot where this tool was primed.
+        x, y, z = self.x, self.y, self.z
+        self.ensure_abs()
+        far = math.hypot(x - spot[0], y - spot[1]) > 2 * PRIME_RUN
+        safe = max(z, self.tower_top) + 0.15 + max(self._r("zhop", 0.0), self.min_hop)
+        if far:
+            self.w(f"G1 Z{safe:.3f} F{self.travel_f:.0f}")
+            self.w(f"G1 X{spot[0]:.3f} Y{spot[1]:.3f} F{self.travel_f:.0f}")
+            self.w(f"G1 Z{z:.3f} F{self.travel_f:.0f}")
+            self.x, self.y = spot
+        for nx, ny, feed in steps:
+            if math.hypot(nx - self.x, ny - self.y) > 1e-3:
+                self.w(f"G1 X{nx:.3f} Y{ny:.3f} F{feed:.0f}")
+                self.x, self.y = nx, ny
+        if far:
+            self.w(f"G1 Z{safe:.3f} F{self.travel_f:.0f}")
+        if math.hypot(x - self.x, y - self.y) > 1e-4:
+            self.w(f"G1 X{x:.3f} Y{y:.3f} F{self.travel_f if far else steps[-1][2]:.0f}")
+        if far:
+            self.w(f"G1 Z{z:.3f} F{self.travel_f:.0f}")
+        self.x, self.y = x, y
 
     def e_only(self, de, feed):
         self.settle()
@@ -2500,8 +2652,10 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
     # OrcaSlicer uses three quarters of the nozzle when the printer leaves this at zero.
     max_layer_height = min(h if h > 0 else 0.75 * min(flist("nozzle_diameter", 0.4))
                            for h in flist("max_layer_height", 0.0))
-    # Scale down the breakaway gap on finer layers.
+    # Scale down the breakaway gaps on finer layers. The flat underside of a brick
+    # snaps off more easily than a spacer wrapped around studs, so it has its own gap.
     gap = max(0.0, min(st["breakaway_gap"], 1.5 * min_t))
+    under_gap = min(st["underside_gap"], 1.5 * min_t)
 
     # When the tower reaches the last model layer, finish the top piece after the model is done.
     post_first = len(zs)
@@ -2521,7 +2675,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             t_post = zs[-1][1]
         if not 0.04 <= t_post <= 1.0:
             t_post = min(max(zs[-1][1], 0.04), 1.0)
-        n_post = math.ceil((BRICK_H + st["stud_height"] + 2 * gap + 1.0) / t_post)
+        n_post = math.ceil((BRICK_H + st["stud_height"] + 2 * max(gap, under_gap) + 1.0) / t_post)
         z_top = zs[-1][0]
         zs.extend((z_top + t_post * (k + 1), t_post) for k in range(n_post))
         max_layer = len(zs) - 1
@@ -2603,11 +2757,10 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             return p_hi
         return paths_at(min(1.0, max(lightest, d * 1.03)))
 
-    def reserve_surfaces(paths, need, flow, *, keep_backing):
+    def reserve_surfaces(paths, need, flow, z, *, keep_backing):
         if not paths:
             return paths
-        # Count only paths at the brick's height. Spacer paths print above it.
-        z = paths[0].z
+        # Count only paths at the brick's height. Spacers print above it.
         base = [(i, p) for i, p in enumerate(paths) if p.z == z and not p.after_purge]
         spare = cap_of([p for _, p in base], flow) - need
         if spare <= 1e-9:
@@ -2635,17 +2788,18 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             base_spacer = interface_density if spec.spacer_top else spacer_density
             need = need_of(li)
             body = lightest_body(spec, st)
+
+            def draw(spec=spec, spacer_d=base_spacer, settings=st):
+                return layer_paths(spec, pieces, settings, spacer_d, scaffold)
+
             if spec.spacer:
-                paths = fit_density(need, base_spacer, lambda d: layer_paths(spec, pieces, st, d, scaffold))
+                paths = fit_density(need, base_spacer, lambda d: draw(spacer_d=d))
             elif body < 1.0:
-                paths = fit_density(need, body, lambda d: layer_paths(replace(spec, fill_density=d), pieces, st,
-                                                                      base_spacer, scaffold))
+                paths = fit_density(need, body, lambda d: draw(replace(spec, fill_density=d)))
             else:
-                paths = layer_paths(spec, pieces, st, base_spacer, scaffold)
+                paths = draw()
             if scaffold and not spec.spacer and need > cap_of(paths):
-                paths = fit_density(need, st["scaffold_density"],
-                                    lambda d: layer_paths(spec, pieces, st | {"scaffold_density": d},
-                                                          base_spacer, scaffold))
+                paths = fit_density(need, st["scaffold_density"], lambda d: draw(settings=st | {"scaffold_density": d}))
             cap = cap_of(paths)
             face_e = sum(math.dist(*p.pts[p.front_edge:p.front_edge + 2]) * bead_area(p.w, p.t) / fil_area
                          for p in paths if p.front_edge is not None)
@@ -2658,7 +2812,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             if need > cap + 1e-9:
                 k = 1.0 + (need - cap) / ci if ci > 0 else float("inf")
             if li not in late_tool_changes and not (spec.first or spec.socket_roof):
-                paths = reserve_surfaces(paths, need, k, keep_backing=spec.elem_first or bool(spec.socket_entry))
+                paths = reserve_surfaces(paths, need, k, spec.z, keep_backing=spec.elem_first or bool(spec.socket_entry))
             out[li] = (paths, k)
             if k > k_worst[0]:
                 k_worst = (k, li)
@@ -2693,22 +2847,35 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             return level
         limit = max(b.nx * b.ny for b in level)
         allowed = [(a, b) for a, b in sizes if a * b <= limit]
-        x0, y0 = min(b.outer[0] for b in level), min(b.outer[1] for b in level)
-        x1, y1 = max(b.outer[2] for b in level), max(b.outer[3] for b in level)
+
+        def flips(cells):
+            x0, y0 = min(b.outer[0] for b in cells), min(b.outer[1] for b in cells)
+            x1, y1 = max(b.outer[2] for b in cells), max(b.outer[3] for b in cells)
+            return [[replace(b, x=x0 + x1 - b.x - PITCH * b.nx if flip_x else b.x,
+                             y=y0 + y1 - b.y - PITCH * b.ny if flip_y else b.y) for b in cells]
+                    for flip_x, flip_y in ((False, True), (True, False), (True, True))]
+
         # A mirrored layout keeps every piece and can be enough to break up the gaps.
-        options = [rotate_level(level, foot),
-                   *([replace(b, x=x0 + x1 - b.x - PITCH * b.nx if flip_x else b.x,
-                              y=y0 + y1 - b.y - PITCH * b.ny if flip_y else b.y) for b in level]
-                     for flip_x, flip_y in ((False, True), (True, False), (True, True)))]
+        options = [rotate_level(level, foot), *flips(level)]
         for axis in "xy":
-            packed = pack_bricks(*packing[:2], allowed, st["brick_gap"], prefer_smaller=prefer_smaller, long_axis=axis)
+            key = tuple(allowed), axis
+            if key not in packs:
+                packs[key] = pack_bricks(*packing[:2], allowed, st["brick_gap"], prefer_smaller=prefer_smaller, long_axis=axis)
+            packed = packs[key]
             if packed:
                 options.append(place_bricks(packed)[0])
+        if prefer_smaller:
+            # Small pieces can line up in a corner, so try more layouts, turned and flipped.
+            if "mixes" not in packs:
+                packs["mixes"] = [place_bricks(items)[0] for items in mix_bricks(*packing)]
+            for layout in [level, *packs["mixes"]]:
+                if max(b.nx * b.ny for b in layout) <= limit:
+                    options += [flipped for turn in (layout, rotate_level(layout, foot)) for flipped in flips(turn)]
         # Prefer the fewest separate columns, then the most studs and the fewest pieces.
         return min([level, *options],
                    key=lambda o: (level_groups(level, o), -sum(b.nx * b.ny for b in o), len(o)))
 
-    crossings = {}
+    crossings, packs = {}, {}
 
     def level_layouts():
         key = tuple((b.x, b.y, b.nx, b.ny) for b in bricks)
@@ -2835,9 +3002,12 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             levels = [i for i, cells in enumerate(elem_cells)
                       if not cells and elements[i]["complete"] and i in decked
                       and i in capped and (i == 0 or i - 1 in capped)]
-            size_order = 1 if prefer_smaller else -1
-            sizes = sorted({size for a, b in parse_sizes(st["brick_sizes"]) for size in ((a, b), (b, a))},
-                           key=lambda size: (size_order * size[0] * size[1], size))
+            used = size_counts((b.nx, b.ny) for cells in elem_cells for b in cells)
+
+            def size_rank(nx, ny):
+                # Prefer smaller bricks starts with the sizes this tower has used least.
+                return (used[min(nx, ny), max(nx, ny)], nx * ny) if prefer_smaller else (0, -nx * ny)
+
             min_span = 0.6 + 0.65 * st["line_width"]
             extra_limit = st["scaffold_brick_extra_g"] / to_g
             original_total = total
@@ -2846,19 +3016,23 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             for i in sorted(levels, key=lambda i: (len(e_layers[i]), i)):
                 support = scaf_cells[i]
                 old_cost, old_extra, old_counted = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
+                sizes = sorted({size for a, b in parse_sizes(st["brick_sizes"]) for size in ((a, b), (b, a))},
+                               key=lambda size: (size_rank(*size), size))
                 best = None
                 beside = [elem_cells[j] + scaf_cells[j] for j in (i - 1, i + 1) if 0 <= j < len(elements)]
-                ends = (False, True) if any(turned) else (False,)
-                cuts = (not turned[i], bool(turned[i])) if any(turned) else (True,)
+                # A straight stack needs this too, or the new bricks can line up into separate columns.
+                cross = any(turned) or st["alternate_levels"]
+                ends = (False, True) if cross else (False,)
+                cuts = (not turned[i], bool(turned[i])) if cross else (True,)
                 tied = sum(level_groups(support, level) for level in beside)
                 for brick, cut in ((b, c) for b in scaffold_brick_candidates(support, sizes, min_span, ends) for c in cuts):
-                    area_rank = size_order * brick.nx * brick.ny
-                    # Once a size works, only compare shapes and positions with the same area.
+                    area_rank = size_rank(brick.nx, brick.ny)
+                    # Once a size works, only compare shapes and positions with the same rank.
                     if best is not None and area_rank > best[0][0]:
                         break
                     remaining = support_below([brick], support, min_span, cut)
                     # Between equal sizes, pick the spot that ties into the levels around it.
-                    columns = sum(level_groups([brick, *remaining], level) for level in beside) if any(turned) else 0
+                    columns = sum(level_groups([brick, *remaining], level) for level in beside) if cross else 0
                     if columns > tied:
                         continue
                     trial_jobs, (peak, _) = plan_element(specs, e_layers[i], [brick], remaining)
@@ -2883,6 +3057,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                 _, brick, remaining, trial_jobs, total, allowed, counted = best
                 jobs.update(trial_jobs)
                 elem_cells[i], scaf_cells[i] = [brick], remaining
+                used[min(brick.nx, brick.ny), max(brick.nx, brick.ny)] += 1
                 elements[i].update(theme="rect", pieces=1)
                 replaced.append(i + 1)
             if replaced:
@@ -2898,7 +3073,10 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         # Count the gaps that run straight through two levels.
         if not st["alternate_levels"]:
             return 0
-        levels = [cells + support for cells, support in zip(plan.bricks, plan.scaffold)]
+        # Small layouts can leave scaffold slivers that are too thin to count as a column.
+        thin = 2.0 if prefer_smaller else 0.0
+        levels = [cells + [b for b in support if min(b.outer[2] - b.outer[0], b.outer[3] - b.outer[1]) > thin]
+                  for cells, support in zip(plan.bricks, plan.scaffold)]
         return sum(level_groups(lower, upper) - 1 for lower, upper in zip(levels, levels[1:]))
 
     def material_rank(schedule, plan):
@@ -2923,49 +3101,49 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         preference = (unfinished, cost) if extend_top else (cost, unfinished)
         return *constraint_rank(plan), loose_joints(plan), *preference, total
 
-    def try_smaller_levels(schedule, plan, plan_guard):
-        specs, elements, _ = schedule
+    def mix_levels(schedule, plan, plan_guard):
+        """Swap the pieces on single levels where it gives the tower a better mix of sizes."""
+        specs = schedule[0]
         caps = {spec.elem for spec in specs.values() if spec.spacer_cap}
-        limits = sorted({a * b for a, b in sizes})
-        layouts = {}
         min_span = 0.6 + 0.65 * st["line_width"]
         baseline_total = plan.total
         changed = []
-        top = len(elements) - 1
+        top = len(schedule[1]) - 1
         wide_top = len(plan.bricks[top]) == 1 and plan.bricks[top][0].nx == plan.bricks[top][0].ny == 4
-        top_theme = elements[top]["theme"] if wide_top else None
-        for i in range(len(elements)):
+        top_theme = schedule[1][top]["theme"] if wide_top else None
+        mixes = {}
+
+        def mix_rank(cells):
+            counts = size_counts((b.nx, b.ny) for level in cells for b in level)
+            return size_repeats(counts), -sum(counts.values())
+
+        for i in range(len(plan.bricks)):
             element = schedule[1][i]
             current = plan.bricks[i]
             if not current or not element["complete"] or element["theme"] != "rect" or (i == top and wide_top):
                 continue
             if (i > 0 and i - 1 not in caps) or (i < top and i not in caps):
                 continue
-            largest = max(b.nx * b.ny for b in current)
+            turn = plan.turned[i]
+            if turn not in mixes:
+                layouts = [place_bricks(items)[0] for items in mix_bricks(*packing)]
+                mixes[turn] = [crossed_layout(layout) for layout in layouts] if turn else layouts
             covered = sum(b.nx * b.ny for b in current)
-            for limit in limits:
-                if limit >= largest:
+            trials = []
+            for layout in mixes[turn]:
+                if sum(b.nx * b.ny for b in layout) >= covered:
+                    cells = list(plan.bricks)
+                    cells[i] = layout
+                    trials.append((mix_rank(cells), cells))
+            for rank, cells in sorted(trials, key=lambda trial: trial[0])[:4]:
+                if rank >= mix_rank(plan.bricks):
                     break
-                key = limit, plan.turned[i]
-                if key not in layouts:
-                    allowed_sizes = [(a, b) for a, b in sizes if a * b <= limit]
-                    packed = pack_bricks(fw + 2 * EDGE, fh + 2 * EDGE, allowed_sizes, st["brick_gap"],
-                                        prefer_smaller=True)
-                    smaller = place_bricks(packed)[0] if packed else []
-                    if smaller and plan.turned[i]:
-                        smaller = crossed_layout(smaller)
-                    layouts[key] = smaller, sum(b.nx * b.ny for b in smaller)
-                smaller, studs = layouts[key]
-                if len(smaller) <= len(current) or studs < covered:
-                    continue
-                cells = list(plan.bricks)
-                cells[i] = smaller
                 supports = stacked_scaffold(cells, min_span, plan.turned)
                 trial_schedule = specs, [dict(e) for e in schedule[1]], list(schedule[2])
                 trial = build_plan(trial_schedule, (cells, supports), top_theme=top_theme, turned=plan.turned)
                 if any(old["theme"] != new["theme"] for old, new in zip(schedule[1], trial_schedule[1])):
                     continue
-                if any(constraint_rank(trial)):
+                if any(constraint_rank(trial)) or loose_joints(trial) > loose_joints(plan):
                     continue
                 if extra_percent is None and trial.total > max(baseline_total, trial.allowed) * 1.01 + 1e-6:
                     continue
@@ -2973,7 +3151,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                 changed.append(i + 1)
                 break
         if changed:
-            schedule[2].append("fit smaller pieces on levels " + ", ".join(map(str, changed)))
+            schedule[2].append("mixed the piece sizes on levels " + ", ".join(map(str, changed)))
         return schedule, plan, plan_guard
 
     large_plate_themes = []
@@ -3016,12 +3194,12 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         return None
 
     def select_plan(end_layer, planning_limit, settings):
-        selected = plan_layers(zs, last_tower, end_layer, settings, gap, fit_height, planning_limit=planning_limit)
+        selected = plan_layers(zs, last_tower, end_layer, settings, gap, under_gap, fit_height, planning_limit=planning_limit)
         if not selected[0]:
             raise Skip("OrcaBricks couldn't find enough layers to make a brick stack")
         alternate = None
         if st["allow_medium_bricks"]:
-            alternate = plan_layers(zs, last_tower, end_layer, settings, gap, fit_height, height_layer_cost, planning_limit)
+            alternate = plan_layers(zs, last_tower, end_layer, settings, gap, under_gap, fit_height, height_layer_cost, planning_limit)
         compare = alternate is not None and alternate[0] and alternate[1] != selected[1]
         result = build_plan(selected)
         if compare:
@@ -3033,7 +3211,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         # Give full and medium bricks another look when the planner stacks several plates.
         plates = sum(e["kind"] == "plate" for e in selected[1][:-1])
         if st["allow_medium_bricks"] and (plates > 1 or (plates and cap_overrun(result.counted))):
-            taller = plan_layers(zs, last_tower, end_layer, settings, gap, fit_height, height_layer_cost, planning_limit,
+            taller = plan_layers(zs, last_tower, end_layer, settings, gap, under_gap, fit_height, height_layer_cost, planning_limit,
                                  plates_between_levels=False)
             if taller[0]:
                 trial_schedule, trial, trial_guard = refine_plan(taller, build_plan(taller))
@@ -3042,7 +3220,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         if large_plate_themes:
             large = try_large_top_plate(selected, result, result)
             if large is None:
-                top_plate = plan_layers(zs, last_tower, end_layer, settings, gap, fit_height, height_layer_cost, planning_limit,
+                top_plate = plan_layers(zs, last_tower, end_layer, settings, gap, under_gap, fit_height, height_layer_cost, planning_limit,
                                         plates_between_levels=False, require_top_plate=True)
                 if top_plate[0]:
                     top_plate, layout, _ = refine_plan(top_plate, build_plan(top_plate))
@@ -3064,16 +3242,16 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         return selected, result, selected_guard
 
     selected, result, selected_guard = plan_with_cutoff()
-    if backup_layout and any(constraint_rank(result)):
-        # A larger layout can work when the preferred sizes reach a print limit.
+    if backup_layout and (any(constraint_rank(result)) or loose_joints(result)):
+        # A larger layout can work when the preferred sizes reach a print limit or leave separate columns.
         bricks, guard = backup_layout
         capacities.clear()
         trial_schedule, trial, trial_guard = plan_with_cutoff()
-        if constraint_rank(trial) < constraint_rank(result):
+        if (constraint_rank(trial), loose_joints(trial)) < (constraint_rank(result), loose_joints(result)):
             selected, result, selected_guard = trial_schedule, trial, trial_guard
             selected[2].append("used a larger starting layout to fit the selected limits")
     if prefer_smaller and not any(constraint_rank(result)):
-        selected, result, selected_guard = try_smaller_levels(selected, result, selected_guard)
+        selected, result, selected_guard = mix_levels(selected, result, selected_guard)
     guard = selected_guard
     specs, elements, notes = selected
     if any(result.turned):
@@ -3195,9 +3373,83 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
     def stream_retracted():
         return orig.retract < -1e-6 or orig.fw_retracted
 
-    def at_brick(job):
+    # Where each new tool was primed, so the next layers can use another spot.
+    prime_spots = []
+    fresh_tool = False
+    prime = None
+    printed_cells = {}
+    cell = 0.4
+
+    def cells_below(li):
+        if li not in printed_cells:
+            found = set()
+            for _, x0, y0, x1, y1, L, _, _ in (live_jobs[li].segs if li in live_jobs else ()):
+                n = max(1, math.ceil(L / (cell / 2)))
+                found |= {(math.floor((x0 + (x1 - x0) * k / n) / cell), math.floor((y0 + (y1 - y0) * k / n) / cell))
+                          for k in range(n + 1)}
+            printed_cells[li] = found
+        return printed_cells[li]
+
+    def job_bounds(job):
+        return (min(min(s[1], s[3]) for s in job.segs), min(min(s[2], s[4]) for s in job.segs),
+                max(max(s[1], s[3]) for s in job.segs), max(max(s[2], s[4]) for s in job.segs))
+
+    def choose_prime_spot(job, li):
+        # A blob grows when each layer primes in the same place. Move on to plastic away from the recent spots.
+        pid, x0, y0, x1, y1, L, _, z = job.segs[job.si]
+        prime_spots[:] = [s for s in prime_spots if s[0] > z - PRIME_MEMORY]
+        below = cells_below(li - 1)
+        bx0, by0, bx1, by1 = job_bounds(job)
+        here_x, here_y = x0 + (x1 - x0) * job.frac, y0 + (y1 - y0) * job.frac
+
+        def score(x, y, kind, run):
+            recent = min((math.hypot(x - sx, y - sy) for _, sx, sy in prime_spots), default=99.0)
+            edge = min(x - bx0, bx1 - x, y - by0, by1 - y)
+            bad = (8 * (bool(below) and (math.floor(x / cell), math.floor(y / cell)) not in below)
+                   + 4 * (recent < PRIME_SPACING) + 2 * (edge < PRIME_SPACING)
+                   + 2 * (kind not in PRIME_KINDS or run < PRIME_RUN) + (kind in ("deck", "wall", "stud")))
+            return bad, -min(recent, 2 * PRIME_SPACING), math.hypot(x - here_x, y - here_y)
+
+        best = score(here_x, here_y, None if pid in job.visible else job.meta[pid][0], L * (1 - job.frac))
+        spot = None
+        if best[0]:
+            for i, frac, x, y, kind in job.prime_starts():
+                trial = score(x, y, kind, PRIME_RUN)
+                if trial < best:
+                    best, spot = trial, (i, frac)
+        if spot:
+            job.start_at(*spot)
+
+    def rub_steps(job, moves):
+        # Turn the slicer's wipe to match our line, and keep it over the plastic on this layer.
+        (x, y), (ux, uy), (sx, sy, vx, vy) = prime["spot"], prime["line"], prime["stock"]
+        bx0, by0, bx1, by1 = job_bounds(job)
+        # Stay on the fresh line when something nearby is already taller.
+        taller = em.tower_top > em.z + 0.02
+        reach = max(0.0, (em.x - x) * ux + (em.y - y) * uy)
+        steps = []
+        for mx, my, feed in moves:
+            along = ((mx - sx) * vx + (my - sy) * vy) * prime["size"]
+            across = ((my - sy) * vx - (mx - sx) * vy) * prime["size"]
+            if taller:
+                along, across = min(max(along, 0.0), reach), 0.0
+            steps.append((min(max(x + along * ux - across * uy, bx0), bx1),
+                          min(max(y + along * uy + across * ux, by0), by1), feed))
+        return steps
+
+    def at_brick(job, li):
+        nonlocal fresh_tool, prime
         if job is None or job.done() or not em.need_entry:
             return
+        if fresh_tool:
+            fresh_tool = False
+            choose_prime_spot(job, li)
+            _, x0, y0, x1, y1, L, _, z = job.segs[job.si]
+            spot = x0 + (x1 - x0) * job.frac, y0 + (y1 - y0) * job.frac
+            prime_spots.append((z, *spot))
+            # A stud has no room for the full wipe.
+            size = 0.6 if job.meta[job.segs[job.si][0]][0] == "stud" else 1.0
+            prime = {"spot": spot, "size": size, "line": ((x1 - x0) / L, (y1 - y0) / L), "stock": None}
         # Send the nozzle to the new tower before it primes.
         _, x0, y0, x1, y1, _, _, z = job.segs[job.si]
         em.goto_start(x0 + (x1 - x0) * job.frac, y0 + (y1 - y0) * job.frac, z)
@@ -3288,7 +3540,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         if job.done():
             return
         em.stream_ret = fw_retracted or retract_level < -1e-6
-        at_brick(job)
+        at_brick(job, li)
         em.stream_ret = False
         if fw_retracted:
             em.w("G11")
@@ -3366,6 +3618,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             approach = job is not None and (not has_t or b.pre)
             print_now = False
             slope_len, slope_f = 0.0, 0.0
+            fresh_tool, prime, rub_moves = False, None, []
             for j in range(b.start, b.end):
                 ln = lines[j]
                 s = ln.strip()
@@ -3380,6 +3633,14 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                     action = classify(mv)
                     if action == "pour" and job is None:
                         action = "filler"
+                    if (action == "drop" and mv["has_xy"] and was_ret and prime and prime["stock"] and j in cp_lines
+                            and not em.need_entry and not orig.fw_retracted):
+                        rub_moves.append((mv["ex"], mv["ey"], mv["f"]))
+                        continue
+                    if rub_moves:
+                        em.rub(prime["spot"], rub_steps(job, rub_moves))
+                        rub_moves = []
+                        prime = None
                     em.stream_ret = was_ret
                     if action == "keep" and not mv["custom"] and job is not None and not job.done():
                         if approach and mv["de"] == 0 and (mv["has_xy"] or (mv["has_z"] and mv["ez"] < mv["sz"])):
@@ -3392,14 +3653,21 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                                 em.need_entry = True
                                 continue
                         if not mv["has_xy"] and not mv["has_z"] and mv["de"] > 0:
-                            at_brick(job)
+                            at_brick(job, b.layer)
                             approach = False
                             if is_last and b.last_extrusion < 0 and not stream_retracted():
                                 print_now = True
                     if action in ("pour", "filler") and mv["refill"] > 1e-9:
-                        at_brick(job)
+                        at_brick(job, b.layer)
                     if action == "pour":
                         approach = False
+                        if prime:
+                            # The slicer wipes after one short line. A second line means there is no wipe to follow.
+                            if prime["stock"] is None and mv["len"] > 0:
+                                prime["stock"] = (mv["sx"], mv["sy"], (mv["ex"] - mv["sx"]) / mv["len"],
+                                                  (mv["ey"] - mv["sy"]) / mv["len"])
+                            else:
+                                prime = None
                     if (action == "keep" and mv["has_z"] and not mv["has_xy"] and orig.abs_xyz
                             and mv["ez"] < em.tower_top + 0.05 and in_rect(guard, em.x, em.y)):
                         em.need_entry = True
@@ -3479,6 +3747,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                     em.restore_rel()
                     em.need_entry = True
                     em.xy_known = False
+                    fresh_tool = True
                     approach = job is not None and not job.done()
                 out.append(ln)
             if is_last and b.last_extrusion < 0 and job is not None:
@@ -4173,7 +4442,7 @@ input[type=number] {
 <div class="tower-layout">
 <h3>Tower layout</h3>
 <label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
-<p class="sub" id="size-order-hint">Try smaller pieces on individual levels where they can cover the same area and handle the purge.</p>
+<p class="sub" id="size-order-hint">Use smaller pieces in a mix of sizes where they can cover the same area and handle the purge. Choose which sizes it can use under Pieces.</p>
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Alternate the direction of each level</label>
@@ -4282,7 +4551,8 @@ input[type=number] {
   <details open>
     <summary>Breakaway</summary>
     <div class="tuning-grid">
-      <label class="tuning-field">Gap between levels (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Gap on top of bricks (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Gap under bricks (mm)<input type="number" min="0" step="0.01" id="underside_gap" required></label>
       <label class="tuning-field">Extra clearance around studs (mm)<input type="number" min="0" step="0.01" id="spacer_stud_relief" required><small>Added per side to help the spacer release.</small></label>
       <label class="tuning-field">Base spacer clearance (mm)<input type="number" min="0" step="0.01" id="spacer_clearance" required></label>
       <label class="tuning-field">Extra gap below capped spacer (mm)<input type="number" min="0" step="0.01" id="capped_stud_lift" required><small>Scales down when the breakaway gap is below 0.30 mm.</small></label>
@@ -4497,7 +4767,8 @@ function addSettingHelp(control, row, description) {
 }
 
 const fieldHelp = {
-  breakaway_gap: 'Clearance between stacked levels so the spacer can release. Finer layers can reduce the actual gap.',
+  breakaway_gap: 'Clearance between the top of a brick and the spacer around its studs. A smaller gap holds tighter. The most it can be is 1.5 times the layer height.',
+  underside_gap: 'Clearance under the whole next level, bricks and scaffold alike. A smaller gap holds tighter. The most it can be is 1.5 times the layer height.',
   spacer_clearance: 'Base side clearance for the breakaway spacer around the studs.',
   stud_diameter: 'Diameter of the top studs. The socket size also uses this dimension.',
   stud_height: 'Height of each stud above the piece.',

@@ -370,7 +370,7 @@ input[type=number] {
 <div class="tower-layout">
 <h3>Tower layout</h3>
 <label class="row"><input type="checkbox" id="prefer_smaller_bricks" aria-describedby="size-order-hint"> Prefer smaller bricks</label>
-<p class="sub" id="size-order-hint">Try smaller pieces on individual levels where they can cover the same area and handle the purge.</p>
+<p class="sub" id="size-order-hint">Use smaller pieces in a mix of sizes where they can cover the same area and handle the purge. Choose which sizes it can use under Pieces.</p>
 <label class="row"><input type="checkbox" id="finish_top_block" aria-describedby="finish-hint"> Finish the top block</label>
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Alternate the direction of each level</label>
@@ -479,7 +479,8 @@ input[type=number] {
   <details open>
     <summary>Breakaway</summary>
     <div class="tuning-grid">
-      <label class="tuning-field">Gap between levels (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Gap on top of bricks (mm)<input type="number" step="0.01" id="breakaway_gap" required></label>
+      <label class="tuning-field">Gap under bricks (mm)<input type="number" min="0" step="0.01" id="underside_gap" required></label>
       <label class="tuning-field">Extra clearance around studs (mm)<input type="number" min="0" step="0.01" id="spacer_stud_relief" required><small>Added per side to help the spacer release.</small></label>
       <label class="tuning-field">Base spacer clearance (mm)<input type="number" min="0" step="0.01" id="spacer_clearance" required></label>
       <label class="tuning-field">Extra gap below capped spacer (mm)<input type="number" min="0" step="0.01" id="capped_stud_lift" required><small>Scales down when the breakaway gap is below 0.30 mm.</small></label>
@@ -544,7 +545,7 @@ input[type=number] {
 </form>
 <div class="setting-tooltip" id="orca-setting-help" aria-hidden="true" hidden></div>
 <script>
-const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": 0.0, "z_lift": 0.6};
+const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "underside_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": 0.0, "z_lift": 0.6};
 const lastPreview = null;
 if (lastPreview) {
   const [filename, levels] = lastPreview;
@@ -694,7 +695,8 @@ function addSettingHelp(control, row, description) {
 }
 
 const fieldHelp = {
-  breakaway_gap: 'Clearance between stacked levels so the spacer can release. Finer layers can reduce the actual gap.',
+  breakaway_gap: 'Clearance between the top of a brick and the spacer around its studs. A smaller gap holds tighter. The most it can be is 1.5 times the layer height.',
+  underside_gap: 'Clearance under the whole next level, bricks and scaffold alike. A smaller gap holds tighter. The most it can be is 1.5 times the layer height.',
   spacer_clearance: 'Base side clearance for the breakaway spacer around the studs.',
   stud_diameter: 'Diameter of the top studs. The socket size also uses this dimension.',
   stud_height: 'Height of each stud above the piece.',
