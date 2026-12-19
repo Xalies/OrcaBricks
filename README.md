@@ -2,6 +2,12 @@
 
 OrcaBricks turns the prime tower from a multicolour print into stackable bricks, plates, and tiles. It aims to stay close to the stock tower’s size and filament use. The printer’s purge comes first, so the piece mix and fit vary by print, and some cleanup may be needed.
 
+<p align="center">
+  <img src="images/dragon-brick-tower.jpg" width="480" alt="A printed dragon beside its brick prime tower, with loose printed bricks in front of them">
+  <br>
+  <em>A multicolour dragon and the brick tower that printed with it.</em>
+</p>
+
 ## Install in OrcaSlicer
 
 These steps use OrcaSlicer 2.5.2 with Python plugin support. Open **Plugins** from the menu beside **File** on Windows or Linux, or **File → Plugins** on macOS. Use the arrow beside the install button to switch between the two install options.
