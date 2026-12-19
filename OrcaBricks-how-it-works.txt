@@ -224,12 +224,18 @@ spacer of its own level, so the two come off together. Related code
 includes ring_paths, clipped_lines, socket_entry_paths, spacer_cross_ties,
 _round_piece, and scaffold_with_clearance.
 
-Defaults in 0.7.10 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
+Defaults in 0.7.11 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
 stud height, 2.3 mm socket depth, a 0.4 mm gap on top of bricks and a 0.25 mm
 gap under them. The scheduler caps both gaps at 1.5 times the smallest
 print-layer thickness through the last purge. Slopes are a top-level option,
 and round pieces are tried on eligible upper levels. See choose_shape inside
 process_gcode for their support and purge checks.
+
+Once the plan is settled, add_rounds turns up to half of the 2x2 bricks, then
+up to half of the 1x1 bricks, into rounds. It skips the bottom and top levels.
+corner_tabs extends the scaffold into the four corners so the square spacer
+above has something to rest on. A brick stays square when a corner can't be
+reached, or when the round would miss the purge or filament limit.
 
 For a line width w greater than layer thickness t, bead_area estimates path
 volume using a rounded rectangle cross section.

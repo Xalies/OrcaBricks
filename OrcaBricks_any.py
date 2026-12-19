@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.7.10"
+# version = "0.7.11"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from typing import NamedTuple
 
-PLUGIN_VERSION = "0.7.10"
+PLUGIN_VERSION = "0.7.11"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -110,6 +110,8 @@ ROUND_4X4_RADIUS = 2 * PITCH - EDGE - 0.1
 # Pieces can cross a gap this wide, or stick out this far, without support underneath.
 BRIDGE_GAP = 1.5
 SMALL_OVERHANG = 0.5
+# Let the corner supports around a round overlap the scaffold beside them, so they print as one part.
+TAB_OVERLAP = 0.7
 INTERNAL_KINDS = {"fill", "socket", "socket_entry_fill", "spacer", "scaffold"}
 LINK_MAX = 2.5
 PRIME_KINDS = {"fill", "socket", "scaffold", "spacer", "deck", "wall", "stud"}
@@ -400,6 +402,7 @@ class Brick:
     ny: int
     shape: str = "rect"
     axis: str = "y"
+    framed: bool = False  # Scaffold fills the corners around this round, so a square piece can sit above it.
 
     @property
     def outer(self):
@@ -425,7 +428,9 @@ def theme_pieces(cells, theme):
         return [replace(b, shape="round") for b in cells]
     out = []
     for b in cells:
-        if theme == "round":
+        if b.framed:
+            out.append(b)
+        elif theme == "round":
             used = set()
             for i in range(0, b.nx - 1, 2):
                 for j in range(0, b.ny - 1, 2):
@@ -1149,16 +1154,23 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
         cap_rims = []
         cap_z = sz + t
         scaffold_t = t
+        tabs = [p for p in scaffold if p.tab]
+        seats = [p for p in scaffold if not p.tab]
         if scaffold and spec.spacer_first:
             # Only bricks need a gap here. Build the scaffold straight up into its spacer.
             scaffold_t = (sz - z + t) / 2
-            paths += scaffold_paths(scaffold, sz - scaffold_t, scaffold_t, st["scaffold_density"], w, not along_y)
-        for piece in [*bricks, *scaffold]:
+            lifts = [(sz - scaffold_t, scaffold_t, seats)]
+            if tabs and sz - z > 0.04:
+                # The square spacer over a round rests on these corners.
+                lifts.append((sz - t, sz - z, tabs))
+            for lift_z, lift_t, cells in sorted(lifts, key=lambda lift: lift[0]):
+                paths += scaffold_paths(cells, lift_z, lift_t, st["scaffold_density"], w, not along_y)
+        for piece in [*bricks, *seats]:
             t = spec.t if isinstance(piece, Brick) else scaffold_t
             rx0, ry0, rx1, ry1 = piece.outer
             x0, y0, x1, y1 = rx0 + w, ry0 + w, rx1 - w, ry1 - w
             ties, gaps = spacer_cross_ties(x0, y0, x1, y1, holes, w, along_y, sz, t)
-            if isinstance(piece, Brick) and piece.shape == "round":
+            if isinstance(piece, Brick) and piece.shape == "round" and not piece.framed:
                 cx, cy = (rx0 + rx1) / 2, (ry0 + ry1) / 2
                 r = PITCH * piece.nx / 2 - EDGE - 0.1
                 if piece.nx == 4:
@@ -1276,6 +1288,29 @@ def _round_piece(p, spec, w, c, stud_r, z, t, socket_depth):
             paths += _disc_lines(sx, sy, radius, w, along, [], z, t, "socket_bridge", w)
         paths += _disc_lines(cx, cy, R - w, w, along, openings, z, t, "fill", w)
         paths += ring_paths(cx, cy, R - w, R, w, z, t, "deck_edge")
+        return paths
+    if spec.socket_roof:
+        # The rim closes first, so the straight lines over each socket have an edge to land on.
+        reach = R - w
+        radius = min(hr + w * 0.75, reach)
+        for sx, sy in p.studs():
+            for q in _disc_lines(sx, sy, radius, w, along, [], z, t, "socket_bridge", w):
+                (x0, y0), (x1, y1) = q.pts
+                offset = x0 - cx if along else y0 - cy
+                if abs(offset) >= reach:
+                    continue
+                half = math.sqrt(reach * reach - offset * offset)
+                lo, hi = (cy - half, cy + half) if along else (cx - half, cx + half)
+                a, b = (min(max(v, lo), hi) for v in ((y0, y1) if along else (x0, x1)))
+                if abs(b - a) >= w * 0.8:
+                    q.pts = [(x0, a), (x0, b)] if along else [(a, y0), (b, y0)]
+                    paths.append(q)
+        if n == 1:
+            paths += ring_paths(cx, cy, radius, reach, w, z, t, "fill")
+        else:
+            openings = [(sx, sy, radius) for sx, sy in p.studs()]
+            paths += _disc_lines(cx, cy, reach, w, along, openings, z, t, "fill", w)
+        paths += ring_paths(cx, cy, reach, R, w, z, t, "deck_edge")
         return paths
     if spec.region == "cavity":
         if spec.v < socket_depth:
@@ -1712,6 +1747,7 @@ def defer_slope_faces(paths):
 @dataclass(frozen=True)
 class SupportPatch:
     outer: tuple[float, float, float, float]
+    tab: bool = False  # Holds up one corner of the square spacer above a round.
 
 
 def rotate_level(cells, bounds):
@@ -1860,7 +1896,47 @@ def level_groups(*levels):
     return groups
 
 
+def corner_tabs(piece, scaffold, st):
+    """Fill the corners around a round from the scaffold beside it, or return None if one can't be reached."""
+    clearance = st["scaffold_side_clearance"]
+    min_span = 2 * st["line_width"] + 0.9  # Narrower supports are a single line, too weak to hold a tab.
+    box = piece.outer
+    centre = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    inner = (PITCH * piece.nx / 2 - EDGE - 0.1 + clearance) / math.sqrt(2)
+    sides = [p.outer for p in scaffold if min(p.outer[2] - p.outer[0], p.outer[3] - p.outer[1]) >= min_span]
+    tabs = []
+    for high_x, high_y in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        # Each range runs from the round out to the edge of its square.
+        spans = [(c + inner, box[k + 2]) if high else (box[k], c - inner)
+                 for k, (c, high) in enumerate(zip(centre, (high_x, high_y)))]
+        tab = None
+        for k, high in enumerate((high_x, high_y)):
+            other = spans[1 - k]
+            for side in sides:
+                gap = side[k] - box[k + 2] if high else box[k] - side[k + 2]
+                if not -1e-6 <= gap <= clearance + SMALL_OVERHANG:
+                    continue
+                if side[1 - k] > other[0] + SMALL_OVERHANG or side[3 - k] < other[1] - SMALL_OVERHANG:
+                    continue
+                reach = [list(span) for span in spans]
+                reach[k][high] += (gap + TAB_OVERLAP) * (1 if high else -1)
+                tab = SupportPatch((reach[0][0], reach[1][0], reach[0][1], reach[1][1]), tab=True)
+                break
+            if tab is not None:
+                break
+        if tab is None:
+            return None
+        tabs.append(tab)
+    return tabs
+
+
 def scaffold_with_clearance(scaffold, bricks, st):
+    trimmed = trim_scaffold(scaffold, bricks, st)
+    tabs = [tab for b in bricks if b.framed for tab in corner_tabs(b, trimmed, st) or ()]
+    return trimmed + tabs if tabs else trimmed
+
+
+def trim_scaffold(scaffold, bricks, st):
     clearance = st["scaffold_side_clearance"]
     if not scaffold or not bricks or clearance <= 0:
         return scaffold
@@ -3154,6 +3230,90 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             schedule[2].append("mixed the piece sizes on levels " + ", ".join(map(str, changed)))
         return schedule, plan, plan_guard
 
+    def add_rounds(schedule, plan, plan_guard):
+        """Turn some 2x2 and 1x1 bricks into rounds where scaffold can hold up the corners above them."""
+        specs, elements, notes = schedule
+        jobs, total, allowed, counted = dict(plan.jobs), plan.total, plan.allowed, plan.counted
+        cells, supports = [list(level) for level in plan.bricks], list(plan.scaffold)
+        caps = {spec.elem for spec in specs.values() if spec.spacer_cap}
+        decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
+        e_layers = [[] for _ in elements]
+        for li in sorted(specs):
+            e_layers[specs[li].elem].append(li)
+        min_span = 0.6 + 0.65 * st["line_width"]
+        cross = any(plan.turned) or st["alternate_levels"]
+        # Leave the bed level alone, and start where the purge is lightest.
+        levels = [i for i in range(1, len(elements) - 1)
+                  if cells[i] and elements[i]["complete"] and elements[i]["theme"] == "rect"
+                  and i in decked and i in caps and i - 1 in caps]
+        levels.sort(key=lambda i: (max(need_of(li) / specs[li].t for li in e_layers[i]), i))
+        changed = set()
+
+        def spots(piece, space):
+            # Try the current spot first, then the ends and the middle of each free area.
+            found = [(piece.x, piece.y)]
+            size = piece.outer[2] - piece.outer[0]
+            for patch in space:
+                x0, y0, x1, y1 = patch.outer
+                if min(x1 - x0, y1 - y0) >= size - 1e-6:
+                    found += [(x - EDGE, y - EDGE) for x in (x0, (x0 + x1 - size) / 2, x1 - size)
+                              for y in (y0, (y0 + y1 - size) / 2, y1 - size)]
+            return list(dict.fromkeys((round(x, 4), round(y, 4)) for x, y in found))
+
+        for n in (2, 1):
+            # Keep about half of them square.
+            left = math.ceil(sum(b.nx == b.ny == n and b.shape == "rect" for level in cells for b in level) / 2)
+            for i in levels:
+                for piece in [b for b in cells[i] if b.nx == b.ny == n and not b.framed]:
+                    if left <= 0:
+                        break
+                    others = [b for b in cells[i] if b is not piece]
+                    above = cells[i + 1] + supports[i + 1]
+                    beside = [cells[j] + supports[j] for j in (i - 1, i + 1)]
+                    tied = sum(level_groups(cells[i] + supports[i], level) for level in beside)
+                    old_cost, old_extra, old_counted = material_cost(specs, {li: jobs[li] for li in e_layers[i]})
+                    best = None
+                    for cut in (not plan.turned[i], bool(plan.turned[i])) if cross else (True,):
+                        for x, y in spots(piece, support_below(others, above, min_span, cut)):
+                            trial = replace(piece, x=x, y=y, shape="round", framed=True)
+                            level = [*others, trial]
+                            remaining = support_below(level, above, min_span, cut)
+                            if corner_tabs(trial, trim_scaffold(remaining, level, st), st) is None:
+                                continue
+                            columns = sum(level_groups(level + remaining, other) for other in beside)
+                            if columns > tied:
+                                continue
+                            trial_jobs, (peak, _) = plan_element(specs, e_layers[i], level, remaining)
+                            if peak > max(1.0, plan.worst[0]):
+                                continue
+                            new_cost, new_extra, new_counted = material_cost(specs, trial_jobs)
+                            trial_total = total + new_cost - old_cost
+                            trial_allowed = allowed + new_extra - old_extra
+                            trial_counted = counted + new_counted - old_counted
+                            if extra_percent is None:
+                                fits_budget = trial_total <= max(plan.total, trial_allowed * 1.01) + 1e-6
+                            else:
+                                fits_budget = not cap_overrun(trial_counted)
+                            rank = columns, trial_total, peak
+                            if fits_budget and (best is None or rank < best[0]):
+                                best = rank, level, remaining, trial_jobs, trial_total, trial_allowed, trial_counted
+                    if best is None:
+                        continue
+                    _, cells[i], supports[i], trial_jobs, total, allowed, counted = best
+                    jobs.update(trial_jobs)
+                    changed.add(i)
+                    left -= 1
+        if not changed:
+            return schedule, plan, plan_guard
+        elements = [dict(e) for e in elements]
+        for i in changed:
+            if all(b.framed for b in cells[i]):
+                elements[i]["theme"] = "round"
+        notes = [*notes, "made rounds on levels " + ", ".join(str(i + 1) for i in sorted(changed))]
+        worst = max(((k, li) for li, (_, k) in jobs.items()), key=lambda item: item[0])
+        plan = TowerPlan(jobs, cells, worst, total, allowed, supports, counted, plan.turned)
+        return (specs, elements, notes), plan, layout_guard(cells, supports)
+
     large_plate_themes = []
     if st["allow_plates"] and min(fw, fh) >= PITCH * 4 - 2 * EDGE:
         if st["allow_round_4x4_plates"]:
@@ -3252,6 +3412,8 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             selected[2].append("used a larger starting layout to fit the selected limits")
     if prefer_smaller and not any(constraint_rank(result)):
         selected, result, selected_guard = mix_levels(selected, result, selected_guard)
+    if st["allow_round"] and not any(constraint_rank(result)):
+        selected, result, selected_guard = add_rounds(selected, result, selected_guard)
     guard = selected_guard
     specs, elements, notes = selected
     if any(result.turned):
@@ -4517,7 +4679,7 @@ input[type=number] {
    <ellipse class="top" cx="39" cy="11" rx="20" ry="7"/>
    <path d="M33 6H45V9A6 2.5 0 0 1 33 9Z"/><ellipse class="front" cx="39" cy="6" rx="6" ry="2.5"/>
   </svg>
-  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Matching small rounds can stack on circular spacer caps.</small></span>
+  <span class="piece-copy"><b id="round-name">Round</b><small id="round-desc">Turns up to half of the 2×2 and 1×1 bricks into rounds where scaffold can support their corners.</small></span>
  </label>
 </div>
 </div>
