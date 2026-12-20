@@ -144,6 +144,14 @@ rectangular levels when that gives the whole tower a better mix of sizes. It
 keeps at least the same stud coverage and rebuilds support below each trial
 before checking the purge and filament.
 
+limit_repeats then checks same_size_percent (50 by default, 100 for no limit)
+in either mode. It counts pieces by footprint, so a 2x4 brick and a 2x4 plate
+are the same size, and a pair is always allowed. While one size is over the
+limit, it works down from the top level and swaps in a layout with the same
+stud coverage, or shrinks one piece on a level that also holds scaffold. Each
+swap has to pass the purge, filament and separate column checks, so a tower
+can end up over the limit when nothing else fits.
+
 With a solid spacer cap enabled, levels take turns between two layouts.
 crossed_layout turns or mirrors the starting layout, or packs other sizes in
 one direction, and picks the result that leaves the fewest separate columns when
@@ -230,12 +238,19 @@ spacer of its own level, so the two come off together. Related code
 includes ring_paths, clipped_lines, socket_entry_paths, spacer_cross_ties,
 _round_piece, and scaffold_with_clearance.
 
-Defaults in 0.7.11 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
+Defaults in 0.8.0 include 0.45 mm line width, 4.98 mm stud diameter, 1.7 mm
 stud height, 2.3 mm socket depth, a 0.4 mm gap on top of bricks and a 0.25 mm
 gap under them. The scheduler caps both gaps at 1.5 times the smallest
 print-layer thickness through the last purge. Slopes are a top-level option,
 and round pieces are tried on eligible upper levels. See choose_shape inside
 process_gcode for their support and purge checks.
+
+try_corner_top can cap a 4x4 stud tower with four 2x2 corner slopes in place of
+the usual top, when the top is a complete full-height level and the 2x2 size is
+enabled. Four separate corners can line up with the gaps in the level below, so
+it also tries other layouts there. It keeps the usual top when the corners would
+leave more separate columns or miss the purge or filament limit. Corners narrow
+on two sides, so a tower that still has large purges at the top can't use them.
 
 Once the plan is settled, add_rounds turns up to half of the 2x2 bricks, then
 up to half of the 1x1 bricks, into rounds. It skips the bottom and top levels.

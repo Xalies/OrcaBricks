@@ -1,6 +1,6 @@
 # OrcaBricks piece reference
 
-Download [STLs for printing](OrcaBricks-reference-pieces.zip) or [STEP solids for CAD](OrcaBricks-reference-step.zip). Both sets contain 42 pieces and nine capped spacers. Each model uses millimetres, is centred in XY, and starts at Z = 0.
+Download [STLs for printing](OrcaBricks-reference-pieces.zip) or [STEP solids for CAD](OrcaBricks-reference-step.zip). Both sets contain 43 pieces and nine capped spacers. Each model uses millimetres, is centred in XY, and starts at Z = 0.
 
 The [2×4 STL](bricks/2x4-brick.stl) and [2×4 STEP](step/bricks/2x4-brick.step) use the fit tested on printed sample F, without the lettering.
 
@@ -12,7 +12,7 @@ The [2×4 STL](bricks/2x4-brick.stl) and [2×4 STEP](step/bricks/2x4-brick.step)
 | [Medium bricks](medium-bricks/) | 7 standard sizes | 6.4 mm |
 | [Plates](plates/) | 7 standard sizes plus the square 4×4 | 3.2 mm |
 | [Tiles](tiles/) | 7 standard sizes with smooth tops | 3.2 mm |
-| [Slopes](slopes/) | 45° slopes in 1×2, 2×2, 2×3, and 2×4 | 9.6 mm at the raised row |
+| [Slopes](slopes/) | 45° slopes in 1×2, 2×2, 2×3, and 2×4, plus a 2×2 corner slope | 9.6 mm at the raised studs |
 | [Round](round/) | 1×1 and 2×2 bricks, medium bricks, plates, and tiles, plus the round 4×4 plate | 3.2, 6.4, or 9.6 mm |
 | [Capped spacers](spacers/) | 7 standard sizes plus 1×1 and 2×2 rounds | 1.90 mm total |
 

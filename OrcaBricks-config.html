@@ -147,7 +147,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 .filament-limit .row { justify-content: space-between; border-bottom: 0; font-weight: 650; }
 .filament-limit input { display: block; width: 100%; margin: 0; }
 .filament-limit output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
-.sub, .tuning-field small, #extra-filament-hint { display: none; }
+.sub, .tuning-field small, #extra-filament-hint, #same-size-hint { display: none; }
 .setting-tooltip {
   position: fixed;
   z-index: 10;
@@ -375,7 +375,12 @@ input[type=number] {
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Alternate the direction of each level</label>
 <p class="sub">Rotation needs a gap between levels. Auto allows extra filament for support. A percentage limit includes this support.</p>
-<div class="filament-limit">
+<div class="filament-limit" id="same-size-row">
+  <div class="row"><label for="same_size_percent">Same-size limit</label><output for="same_size_percent" id="same-size-value">50%</output></div>
+  <input type="range" id="same_size_percent" min="20" max="100" step="1" value="50" aria-valuetext="50%" aria-describedby="same-size-hint">
+  <p class="hint" id="same-size-hint">The most pieces in the tower that can share a size, such as 2×4. Once it’s reached, some levels get other sizes where they can handle the purge. 100% turns the limit off.</p>
+</div>
+<div class="filament-limit" id="extra-filament-row">
   <div class="row"><label for="extra_filament_percent">Extra tower filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
   <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
   <p class="hint" id="extra-filament-hint">Allows extra filament across the whole tower within the same allowed footprint. The percentage is based on how much filament the stock prime tower uses. Auto uses OrcaBricks’ default planning rules.</p>
@@ -437,6 +442,15 @@ input[type=number] {
    <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
   </svg>
   <span class="piece-copy"><b id="slope-name">45&deg; slope</b><small id="slope-desc"><strong>Top level only.</strong></small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_corner_slopes" aria-labelledby="corner-name" aria-describedby="corner-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 36V32L37 18H51L55 32V36Z"/><path class="front" d="M55 32L69 24V28L55 36Z"/>
+   <path d="M55 32L51 18L65 10L69 24Z"/><path class="top" d="M37 18L51 10H65L51 18Z"/>
+   <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="corner-name">45&deg; corner slope</b><small id="corner-desc"><strong>Top level only.</strong> Caps a 4×4 stud tower with four 2×2 corners. Requires the 2×2 size.</small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_round" aria-labelledby="round-name" aria-describedby="round-desc">
@@ -545,7 +559,7 @@ input[type=number] {
 </form>
 <div class="setting-tooltip" id="orca-setting-help" aria-hidden="true" hidden></div>
 <script>
-const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "underside_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": -0.05, "z_lift": 0.6};
+const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "same_size_percent": 50, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_corner_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "underside_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": -0.05, "z_lift": 0.6};
 const lastPreview = null;
 if (lastPreview) {
   const [filename, levels] = lastPreview;
@@ -583,6 +597,8 @@ const scopeNote = document.getElementById('settings-scope');
 const box = document.getElementById('sizes');
 const extraFilament = document.getElementById('extra_filament_percent');
 const extraFilamentValue = document.getElementById('extra-filament-value');
+const sameSize = document.getElementById('same_size_percent');
+const sameSizeValue = document.getElementById('same-size-value');
 let saved = {};
 let savedSizes = [];
 let loaded = false;
@@ -720,8 +736,10 @@ for (const control of form.querySelectorAll('.tower-settings input[type=checkbox
     'Uses the prime tower to print bricks when you export or send G-code.';
   addSettingHelp(control, label, description);
 }
-addSettingHelp(extraFilament, form.querySelector('.filament-limit'),
+addSettingHelp(extraFilament, document.getElementById('extra-filament-row'),
   document.getElementById('extra-filament-hint').textContent);
+addSettingHelp(sameSize, document.getElementById('same-size-row'),
+  document.getElementById('same-size-hint').textContent);
 for (const control of form.querySelectorAll('.tuning-field input')) {
   const label = control.closest('label');
   const description = fieldHelp[control.id] ?? label.querySelector('small')?.textContent;
@@ -804,6 +822,14 @@ function showExtraFilament() {
 }
 extraFilament.addEventListener('input', showExtraFilament);
 
+function showSameSize() {
+  const value = sameSize.valueAsNumber;
+  const text = value >= 100 ? 'No limit' : `${value}%`;
+  sameSizeValue.value = text;
+  sameSize.setAttribute('aria-valuetext', text);
+}
+sameSize.addEventListener('input', showSameSize);
+
 function fill(config) {
   saved = config;
   const hasLegacyFinish = Object.hasOwn(config, 'finish_last_brick') || Object.hasOwn(config, 'extra_finish_visits');
@@ -818,6 +844,10 @@ function fill(config) {
       const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
       el.value = Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : -1;
       showExtraFilament();
+    } else if (el === sameSize) {
+      const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
+      el.value = Number.isInteger(percent) && percent >= 20 && percent <= 100 ? percent : D[key];
+      showSameSize();
     } else if (el.type === 'checkbox') {
       el.checked = settingEnabled(value);
     } else {
@@ -837,7 +867,7 @@ function read() {
     if (!el) continue;
     if (el === extraFilament) config[key] = el.valueAsNumber < 0 ? null : el.valueAsNumber;
     else if (el.type === 'checkbox') config[key] = el.checked;
-    else if (el.type === 'number') config[key] = el.valueAsNumber;
+    else if (el.type === 'number' || el === sameSize) config[key] = el.valueAsNumber;
     else config[key] = el.value;
   }
   // Keep an old explicit last-purge cutoff when the user leaves finishing off.

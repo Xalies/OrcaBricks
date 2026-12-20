@@ -26,10 +26,10 @@ The STL library and the plugin use the same dimensions. If you have older saved 
 | [Medium bricks](medium-bricks/) | 7 | 6.4 mm |
 | [Plates](plates/) | 8 | 3.2 mm |
 | [Tiles](tiles/) | 7 | 3.2 mm |
-| [Slopes](slopes/) | 4 | 9.6 mm at the raised row |
+| [Slopes](slopes/) | 5 | 9.6 mm at the raised studs |
 | [Round pieces](round/) | 9 | 3.2, 6.4 or 9.6 mm |
 | [Capped spacers](spacers/) | 9 | 1.9 mm including the cap |
 
-The 2×2 round sockets open through the rim. The round 4×4 plate has 12 studs. Slopes rise along Y and have studs only on the raised row.
+The 2×2 round sockets open through the rim. The round 4×4 plate has 12 studs. Slopes rise along Y and have studs only on the raised row. The corner slope has one stud, diagonally across from its low corner.
 
 For a tower mock-up, match the spacer to the lower brick and point its openings down. With a 0.20 mm layer height and a 0.25 mm breakaway gap, place its base 0.292 mm above the flat deck around the studs. Leave 0.25 mm between its cap and the next piece. Actual spacer toolpaths vary with the print.

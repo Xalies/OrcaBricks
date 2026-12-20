@@ -28,7 +28,7 @@ TIP_R = DEFAULTS["stud_tip_radius"]
 SOCKET_R = round(STUD_R + DEFAULTS["stud_clearance"], 8)
 SOCKET_DEPTH = DEFAULTS["socket_depth"]
 HEIGHTS = {"brick": BRICK_H, "medium-brick": MEDIUM_BRICK_H, "plate": PLATE_H,
-           "tile": PLATE_H, "slope": BRICK_H}
+           "tile": PLATE_H, "slope": BRICK_H, "corner-slope": BRICK_H}
 WALL = DEFAULTS["line_width"]
 CAP = 0.20
 
@@ -57,6 +57,13 @@ def slope(width):
     return Part.Face(wire).extrude(Vector(width, 0, 0))
 
 
+def corner_slope(width):
+    # Keep what sits under two slopes at right angles. The low corner faces -X and -Y.
+    side = slope(width)
+    side.rotate(Vector(0, 0, 0), Vector(0, 0, 1), -90)
+    return slope(width).common(side)
+
+
 def piece(nx, ny, kind, rounded):
     height = HEIGHTS[kind]
     # A slope always rises along Y and has one raised row.
@@ -65,6 +72,8 @@ def piece(nx, ny, kind, rounded):
     w, d = nx * PITCH - 2 * EDGE, ny * PITCH - 2 * EDGE
     if kind == "slope":
         base = slope(w)
+    elif kind == "corner-slope":
+        base = corner_slope(w)
     elif rounded:
         base = Part.makeCylinder(w / 2 - EDGE, height)
     else:
@@ -77,7 +86,7 @@ def piece(nx, ny, kind, rounded):
         return base
     post = stud()
     studs = [post.translated(Vector(x, y, height)) for x, y in centres
-             if kind != "slope" or y > 0]
+             if not kind.endswith("slope") or (y > 0 and (kind == "slope" or x > 0))]
     return base.fuse(studs)
 
 
@@ -167,6 +176,7 @@ def catalogue():
     yield Path("round/4x4-round-plate.step")
     for size in ("1x2", "2x2", "2x3", "2x4"):
         yield Path("slopes") / f"{size}-slope.step"
+    yield Path("slopes/2x2-corner-slope.step")
     for size in [*sizes, "1x1-round", "2x2-round"]:
         yield Path("spacers") / f"{size}-capped-spacer.step"
 
@@ -191,8 +201,8 @@ def package(name, folder, paths):
 
 def build():
     paths = sorted(catalogue())
-    if len(set(paths)) != 51:
-        raise ValueError("Expected 42 pieces and 9 spacers")
+    if len(set(paths)) != 52:
+        raise ValueError("Expected 43 pieces and 9 spacers")
     with tempfile.TemporaryDirectory() as temporary:
         stage = Path(temporary)
         for rel in paths:

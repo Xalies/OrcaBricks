@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.7.11"
+# version = "0.8.0"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from typing import NamedTuple
 
-PLUGIN_VERSION = "0.7.11"
+PLUGIN_VERSION = "0.8.0"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -36,12 +36,14 @@ DEFAULTS: dict = {
     "allow_mixed_materials": False,
     "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1",
     "prefer_smaller_bricks": False,
+    "same_size_percent": 50,
     "allow_medium_bricks": True,
     "allow_plates": True,
     "allow_4x4_plates": False,
     "allow_round_4x4_plates": False,
     "allow_tiles": True,
     "allow_slopes": True,
+    "allow_corner_slopes": True,
     "allow_round": True,
     "alternate_levels": True,
     "finish_top_block": True,
@@ -80,6 +82,7 @@ DEFAULTS: dict = {
 
 TUNING_LIMITS = {
     "extra_filament_percent": (0, 100),
+    "same_size_percent": (20, 100),
     "brick_gap": (0.0, math.inf),
     "underside_gap": (0.0, math.inf),
     "spacer_clearance": (0.0, math.inf),
@@ -421,12 +424,22 @@ class Brick:
             if self.axis == "y":
                 return [(sx, sy) for (sx, sy) in self.studs() if sy > self.y + PITCH]
             return [(sx, sy) for (sx, sy) in self.studs() if sx > self.x + PITCH]
+        if self.shape == "corner":
+            # One stud, diagonally across from the low corner.
+            low_x, low_y = self.axis
+            return [(sx, sy) for (sx, sy) in self.studs()
+                    if (sx > self.x + PITCH) == (low_x == "w") and (sy > self.y + PITCH) == (low_y == "s")]
         return self.studs()
 
 
 def theme_pieces(cells, theme):
     if theme == "round_4x4":
         return [replace(b, shape="round") for b in cells]
+    if theme == "corner":
+        # Each 2x2 slopes away from the middle of the level. The axis names its low corner.
+        mid_x, mid_y = (sum(b.x for b in cells) / len(cells), sum(b.y for b in cells) / len(cells))
+        return [replace(b, shape="corner", axis=("w" if b.x < mid_x else "e") + ("s" if b.y < mid_y else "n"))
+                for b in cells]
     out = []
     for b in cells:
         if b.framed:
@@ -458,7 +471,8 @@ class Path:
     t: float
     kind: str
     grp: int = 0
-    front_edge: int | None = None
+    front_edge: int | None = None  # The first sloped side of a closed outline.
+    front_sides: int = 1
     surface: str | None = None
     after_purge: bool = False
 
@@ -710,8 +724,14 @@ def size_repeats(counts):
     return round(sum(n * n for n in counts.values()) / (total * total), 4) if total else 1.0
 
 
-def mix_bricks(w: float, h: float, sizes, gap: float, *, long_axis=None):
-    """Return layouts that cover the most studs, with the best mix of sizes first."""
+def same_size_excess(counts, percent):
+    """Count the pieces past the limit for one size. A pair is always fine."""
+    allowed = max(2, int(sum(counts.values()) * percent / 100 + 1e-9))
+    return sum(max(0, n - allowed) for n in counts.values())
+
+
+def mix_bricks(w: float, h: float, sizes, gap: float, *, long_axis=None, fewest=False):
+    """Return layouts that cover the most studs, with the best mix of sizes (or the fewest pieces) first."""
     sizes = sorted(sizes, key=lambda size: size[0] * size[1])
     # Compare fewer layouts on big towers, where every extra one costs more time.
     keep = int(min(12, max(3, 300 * PITCH * PITCH / (w * h))))
@@ -719,7 +739,8 @@ def mix_bricks(w: float, h: float, sizes, gap: float, *, long_axis=None):
 
     def rank(items):
         counts = size_counts((p, q) for (_, _, p, q) in items)
-        return (-sum(p * q for (_, _, p, q) in items), -len(counts), max(counts.values(), default=0), -len(items))
+        studs, most = sum(p * q for (_, _, p, q) in items), max(counts.values(), default=0)
+        return (-studs, len(items), most) if fewest else (-studs, -len(counts), most, -len(items))
 
     def solve(W, H):
         key = (round(W, 2), round(H, 2))
@@ -1058,7 +1079,7 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
             paths += _round_piece(b, spec, w, c, stud_r, z, t, socket_depth)
             return paths
         x0, y0, x1, y1 = b.outer
-        front_edge = None
+        front_edge, front_sides = None, 1
         if b.shape == "slope":
             lip = BRICK_H - (PITCH - EDGE)
             shift = min(max(0.0, spec.v - lip), PITCH - EDGE - w)
@@ -1068,6 +1089,14 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
                 y0 += shift
             else:
                 x0 += shift
+        elif b.shape == "corner":
+            lip = BRICK_H - (PITCH - EDGE)
+            shift = min(max(0.0, spec.v - lip), PITCH - EDGE - w)
+            low_x, low_y = b.axis
+            if shift > 0:
+                front_edge, front_sides = {"ws": 3, "es": 0, "en": 1, "wn": 2}[b.axis], 2
+            x0, x1 = (x0 + shift, x1) if low_x == "w" else (x0, x1 - shift)
+            y0, y1 = (y0 + shift, y1) if low_y == "s" else (y0, y1 - shift)
         if spec.region == "cavity" or (bridge_socket and spec.region == "deck"):
             wall = (PITCH / 2 - stud_r - c) - EDGE
             hr = stud_r + c
@@ -1084,7 +1113,8 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
             for k in reversed(range(n)):
                 d = lw * (k + 0.5)
                 paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, lw, t, "wall",
-                                  front_edge=front_edge if k == 0 else None, surface="wall" if k == 0 else None))
+                                  front_edge=front_edge if k == 0 else None, front_sides=front_sides,
+                                  surface="wall" if k == 0 else None))
             ix0, iy0, ix1, iy1 = x0 + wall + w * 0.25, y0 + wall + w * 0.25, x1 - wall - w * 0.25, y1 - wall - w * 0.25
             along = spec.idx % 2 == 0
             if spec.v < socket_depth or bridge_socket:
@@ -1113,7 +1143,7 @@ def layer_paths(spec: LayerSpec, bricks: list[Brick], st: dict, spacer_d=1.0, sc
         elif spec.region == "deck":
             d = w / 2
             paths.append(Path(rect_loop(x0 + d, y0 + d, x1 - d, y1 - d), z, w, t, "deck_edge",
-                              front_edge=front_edge, surface="wall"))
+                              front_edge=front_edge, front_sides=front_sides, surface="wall"))
             # Run the first top layer along the short side so it has less to bridge.
             short_is_y = (x1 - x0) >= (y1 - y0)
             along_y = short_is_y if spec.deck_n % 2 == 0 else not short_is_y
@@ -1732,16 +1762,22 @@ def seg_hits_rect(r, x0, y0, x1, y1):
     return True
 
 
+def slope_face(path):
+    """Return the sloped part of an outline and the rest of it."""
+    ring = path.pts[:-1]
+    ring = ring[path.front_edge:] + ring[:path.front_edge]
+    return ring[:path.front_sides + 1], ring[path.front_sides:] + ring[:1]
+
+
 def defer_slope_faces(paths):
     for path in paths:
-        edge = path.front_edge
-        if edge is None:
+        if path.front_edge is None:
             yield path
             continue
-        # Keep the three other sides in one path and finish the front in a single stroke.
-        sides = path.pts[edge + 1:-1] + path.pts[:edge + 1]
+        # Keep the upright sides in one path and finish the sloped ones in a single stroke.
+        face, sides = slope_face(path)
         yield replace(path, pts=sides, front_edge=None)
-        yield Path(path.pts[edge:edge + 2], path.z, path.w, path.t, "slope_face", path.grp,
+        yield Path(face, path.z, path.w, path.t, "slope_face", path.grp,
                    surface="wall", after_purge=True)
 
 
@@ -1767,6 +1803,14 @@ def rotate_level(cells, bounds):
     dx = max(dx_min, min(0.0, dx_max))
     dy = max(dy_min, min(0.0, dy_max))
     return [replace(b, x=b.x + dx, y=b.y + dy) for b in turned]
+
+
+def flip_level(cells):
+    x0, y0 = min(b.outer[0] for b in cells), min(b.outer[1] for b in cells)
+    x1, y1 = max(b.outer[2] for b in cells), max(b.outer[3] for b in cells)
+    return [[replace(b, x=x0 + x1 - b.x - PITCH * b.nx if flip_x else b.x,
+                     y=y0 + y1 - b.y - PITCH * b.ny if flip_y else b.y) for b in cells]
+            for flip_x, flip_y in ((False, True), (True, False), (True, True))]
 
 
 def subtract_rect(rect, cut):
@@ -2177,6 +2221,8 @@ def elem_label(e):
     theme = e.get("theme", "rect")
     if theme == "slope":
         return "slope"
+    if theme == "corner":
+        return "corner slope"
     if theme in ("round", "round_4x4"):
         return "round " + e["kind"]
     return e["kind"]
@@ -2209,6 +2255,8 @@ def describe_piece_levels(elements, elem_cells):
             kind = element["kind"]
             if piece.shape == "slope":
                 kind = "45° slope"
+            elif piece.shape == "corner":
+                kind = "45° corner slope"
             elif piece.shape == "round":
                 kind = "round " + kind
             width, length = sorted((piece.nx, piece.ny))
@@ -2882,8 +2930,8 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             if scaffold and not spec.spacer and need > cap_of(paths):
                 paths = fit_density(need, st["scaffold_density"], lambda d: draw(settings=st | {"scaffold_density": d}))
             cap = cap_of(paths)
-            face_e = sum(math.dist(*p.pts[p.front_edge:p.front_edge + 2]) * bead_area(p.w, p.t) / fil_area
-                         for p in paths if p.front_edge is not None)
+            face_e = sum(math.dist(a, b) * bead_area(p.w, p.t) / fil_area for p in paths if p.front_edge is not None
+                         for face in [slope_face(p)[0]] for a, b in zip(face, face[1:]))
             ci = cap_of([p for p in paths if p.kind in INTERNAL_KINDS]) if need > cap - face_e + 1e-9 else 0.0
             # Keep the face for one pass if the rest of the layer can take the purge.
             if face_e and li not in late_tool_changes and need <= cap - face_e + ci * (st["max_hidden_flow"] - 1.0):
@@ -2929,15 +2977,8 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         limit = max(b.nx * b.ny for b in level)
         allowed = [(a, b) for a, b in sizes if a * b <= limit]
 
-        def flips(cells):
-            x0, y0 = min(b.outer[0] for b in cells), min(b.outer[1] for b in cells)
-            x1, y1 = max(b.outer[2] for b in cells), max(b.outer[3] for b in cells)
-            return [[replace(b, x=x0 + x1 - b.x - PITCH * b.nx if flip_x else b.x,
-                             y=y0 + y1 - b.y - PITCH * b.ny if flip_y else b.y) for b in cells]
-                    for flip_x, flip_y in ((False, True), (True, False), (True, True))]
-
         # A mirrored layout keeps every piece and can be enough to break up the gaps.
-        options = [rotate_level(level, foot), *flips(level)]
+        options = [rotate_level(level, foot), *flip_level(level)]
         for axis in "xy":
             key = tuple(allowed), axis
             if key not in packs:
@@ -2951,7 +2992,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                 packs["mixes"] = [place_bricks(items)[0] for items in mix_bricks(*packing)]
             for layout in [level, *packs["mixes"]]:
                 if max(b.nx * b.ny for b in layout) <= limit:
-                    options += [flipped for turn in (layout, rotate_level(layout, foot)) for flipped in flips(turn)]
+                    options += [flipped for turn in (layout, rotate_level(layout, foot)) for flipped in flip_level(turn)]
         # Prefer the fewest separate columns, then the most studs and the fewest pieces.
         return min([level, *options],
                    key=lambda o: (level_groups(level, o), -sum(b.nx * b.ny for b in o), len(o)))
@@ -3182,6 +3223,60 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         preference = (unfinished, cost) if extend_top else (cost, unfinished)
         return *constraint_rank(plan), loose_joints(plan), *preference, total
 
+    def special_top(schedule, plan):
+        """Name a top level that only works as one shape, so later passes leave it alone."""
+        theme, cells = schedule[1][-1]["theme"], plan.bricks[-1]
+        wide = len(cells) == 1 and cells[0].nx == cells[0].ny == 4
+        return theme if wide or theme == "corner" else None
+
+    def level_options():
+        if "options" not in packs:
+            packs["options"] = [turn for items in mix_bricks(*packing, fewest=not prefer_smaller)
+                                for layout in [place_bricks(items)[0]]
+                                for half in (layout, rotate_level(layout, foot)) for turn in (half, *flip_level(half))]
+        return packs["options"]
+
+    def try_corner_top(schedule, plan, plan_guard):
+        """Cap a 4x4 tower with four corner slopes."""
+        specs, elements, notes = schedule
+        top = len(elements) - 1
+        caps = {spec.elem for spec in specs.values() if spec.spacer_cap}
+        across = 4 * PITCH + st["brick_gap"]
+        if (top < 1 or elements[top]["kind"] != "brick" or not elements[top]["complete"] or top - 1 not in caps
+                or any(s.spacer for s in specs.values() if s.elem == top)
+                or (2, 2) not in sizes or min(packing[:2]) < across - 1e-6
+                or sum(b.nx * b.ny for b in plan.bricks[top]) > 16):
+            return schedule, plan, plan_guard
+        step = 2 * PITCH + st["brick_gap"]
+        corners = place_bricks([(x, y, 2, 2) for x in (0.0, step) for y in (0.0, step)])[0]
+        min_span = 0.6 + 0.65 * st["line_width"]
+        below = plan.bricks[top - 1]
+        options = [below]
+        if below and elements[top - 1]["complete"] and elements[top - 1]["theme"] == "rect" and (top < 2 or top - 2 in caps):
+            # Four separate corners can line up with the gaps below, so try other layouts there too.
+            covered = sum(b.nx * b.ny for b in below)
+            options += [layout for layout in level_options() if sum(b.nx * b.ny for b in layout) >= covered]
+        under = [plan.bricks[top - 2] + plan.scaffold[top - 2]] if top > 1 else []
+        best = {}
+        for n, option in enumerate(options):
+            mix = n > 0, tuple(sorted(size_counts((b.nx, b.ny) for b in option).items()))
+            score = sum(level_groups(option, level) for level in [corners, *under]), n > 0, len(option)
+            if mix not in best or score < best[mix][0]:
+                best[mix] = score, option
+        for _, option in sorted(best.values(), key=lambda item: item[0])[:4]:
+            cells = [*plan.bricks[:top - 1], option, corners]
+            supports = stacked_scaffold(cells, min_span, plan.turned)
+            trial_schedule = specs, [dict(e) for e in elements], list(notes)
+            trial = build_plan(trial_schedule, (cells, supports), top_theme="corner", turned=plan.turned)
+            if any(old["theme"] != new["theme"] for old, new in zip(elements[:-1], trial_schedule[1])):
+                continue
+            if any(constraint_rank(trial)) or loose_joints(trial) > loose_joints(plan):
+                continue
+            if extra_percent is None and trial.total > max(plan.total, trial.allowed) * 1.01 + 1e-6:
+                continue
+            return trial_schedule, trial, layout_guard(cells, supports)
+        return schedule, plan, plan_guard
+
     def mix_levels(schedule, plan, plan_guard):
         """Swap the pieces on single levels where it gives the tower a better mix of sizes."""
         specs = schedule[0]
@@ -3190,8 +3285,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         baseline_total = plan.total
         changed = []
         top = len(schedule[1]) - 1
-        wide_top = len(plan.bricks[top]) == 1 and plan.bricks[top][0].nx == plan.bricks[top][0].ny == 4
-        top_theme = schedule[1][top]["theme"] if wide_top else None
+        top_theme = special_top(schedule, plan)
         mixes = {}
 
         def mix_rank(cells):
@@ -3201,7 +3295,7 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         for i in range(len(plan.bricks)):
             element = schedule[1][i]
             current = plan.bricks[i]
-            if not current or not element["complete"] or element["theme"] != "rect" or (i == top and wide_top):
+            if not current or not element["complete"] or element["theme"] != "rect" or (i == top and top_theme):
                 continue
             if (i > 0 and i - 1 not in caps) or (i < top and i not in caps):
                 continue
@@ -3233,6 +3327,75 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                 break
         if changed:
             schedule[2].append("mixed the piece sizes on levels " + ", ".join(map(str, changed)))
+        return schedule, plan, plan_guard
+
+    def limit_repeats(schedule, plan, plan_guard):
+        """Swap pieces on some levels when too many of the pieces are one size."""
+        specs, elements, _ = schedule
+        percent = st["same_size_percent"]
+        caps = {spec.elem for spec in specs.values() if spec.spacer_cap}
+        min_span = 0.6 + 0.65 * st["line_width"]
+        baseline_total = plan.total
+        top = len(elements) - 1
+        top_theme = special_top(schedule, plan)
+        small = sorted({size for a, b in sizes for size in ((a, b), (b, a))})
+
+        def piece_counts(cells):
+            return size_counts((b.nx, b.ny) for level in cells for b in level)
+
+        def excess(cells):
+            return same_size_excess(piece_counts(cells), percent)
+
+        if not excess(plan.bricks):
+            return schedule, plan, plan_guard
+        layouts = level_options()
+        changed = set()
+        # Keep the big pieces at the bottom, where the tower needs to hold on to the bed.
+        for i in [*range(top, -1, -1)] * 2:
+            over = excess(plan.bricks)
+            if not over:
+                break
+            current = plan.bricks[i]
+            if not current or not elements[i]["complete"] or elements[i]["theme"] != "rect" or (i == top and top_theme):
+                continue
+            if (i > 0 and i - 1 not in caps) or (i < top and i not in caps):
+                continue
+            covered = sum(b.nx * b.ny for b in current)
+            options = [layout for layout in layouts if sum(b.nx * b.ny for b in layout) >= covered]
+            # A level with scaffold may only have room to swap a single piece for a smaller one.
+            for k, b in enumerate(current):
+                options += [[*current[:k], replace(b, x=b.x + far * PITCH * (b.nx - nx), y=b.y + far * PITCH * (b.ny - ny),
+                                                   nx=nx, ny=ny), *current[k + 1:]]
+                            for nx, ny in small if nx <= b.nx and ny <= b.ny and nx * ny < b.nx * b.ny for far in (0, 1)]
+            beside = [plan.bricks[j] + plan.scaffold[j] for j in (i - 1, i + 1) if 0 <= j <= top]
+            best = {}
+            for option in options:
+                cells = [*plan.bricks[:i], option, *plan.bricks[i + 1:]]
+                if excess(cells) >= over:
+                    continue
+                area = {(nx, ny): n * nx * ny for (nx, ny), n in piece_counts(cells).items()}
+                # Lose the fewest studs, then spread the area over more sizes without adding tiny pieces for little gain.
+                rank = (max(0, covered - sum(b.nx * b.ny for b in option)), round(size_repeats(area), 2), len(option))
+                score = rank, sum(level_groups(option, level) for level in beside)
+                mix = tuple(sorted(size_counts((b.nx, b.ny) for b in option).items()))
+                if mix not in best or score < best[mix][0]:
+                    best[mix] = score, cells
+            for _, cells in sorted(best.values(), key=lambda item: item[0])[:6]:
+                supports = stacked_scaffold(cells, min_span, plan.turned)
+                trial_schedule = specs, [dict(e) for e in elements], list(schedule[2])
+                trial = build_plan(trial_schedule, (cells, supports), top_theme=top_theme, turned=plan.turned)
+                if any(old["theme"] != new["theme"] for old, new in zip(elements, trial_schedule[1])):
+                    continue
+                if any(constraint_rank(trial)) or loose_joints(trial) > loose_joints(plan):
+                    continue
+                if extra_percent is None and trial.total > max(baseline_total, trial.allowed) * 1.01 + 1e-6:
+                    continue
+                schedule, plan, plan_guard = trial_schedule, trial, layout_guard(cells, supports)
+                elements = schedule[1]
+                changed.add(i + 1)
+                break
+        if changed:
+            schedule[2].append("limited repeats of one size on levels " + ", ".join(map(str, sorted(changed))))
         return schedule, plan, plan_guard
 
     def add_rounds(schedule, plan, plan_guard):
@@ -3415,8 +3578,12 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         if (constraint_rank(trial), loose_joints(trial)) < (constraint_rank(result), loose_joints(result)):
             selected, result, selected_guard = trial_schedule, trial, trial_guard
             selected[2].append("used a larger starting layout to fit the selected limits")
+    if st["allow_corner_slopes"] and not any(constraint_rank(result)):
+        selected, result, selected_guard = try_corner_top(selected, result, selected_guard)
     if prefer_smaller and not any(constraint_rank(result)):
         selected, result, selected_guard = mix_levels(selected, result, selected_guard)
+    if not any(constraint_rank(result)):
+        selected, result, selected_guard = limit_repeats(selected, result, selected_guard)
     if st["allow_round"] and not any(constraint_rank(result)):
         selected, result, selected_guard = add_rounds(selected, result, selected_guard)
     guard = selected_guard
@@ -4388,7 +4555,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 .filament-limit .row { justify-content: space-between; border-bottom: 0; font-weight: 650; }
 .filament-limit input { display: block; width: 100%; margin: 0; }
 .filament-limit output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
-.sub, .tuning-field small, #extra-filament-hint { display: none; }
+.sub, .tuning-field small, #extra-filament-hint, #same-size-hint { display: none; }
 .setting-tooltip {
   position: fixed;
   z-index: 10;
@@ -4616,7 +4783,12 @@ input[type=number] {
 <p class="sub" id="finish-hint">Use extra filament to finish the top layer. This setting ignores the Extra tower filament limit.</p>
 <label class="row"><input type="checkbox" id="alternate_levels"> Alternate the direction of each level</label>
 <p class="sub">Rotation needs a gap between levels. Auto allows extra filament for support. A percentage limit includes this support.</p>
-<div class="filament-limit">
+<div class="filament-limit" id="same-size-row">
+  <div class="row"><label for="same_size_percent">Same-size limit</label><output for="same_size_percent" id="same-size-value">50%</output></div>
+  <input type="range" id="same_size_percent" min="20" max="100" step="1" value="50" aria-valuetext="50%" aria-describedby="same-size-hint">
+  <p class="hint" id="same-size-hint">The most pieces in the tower that can share a size, such as 2×4. Once it’s reached, some levels get other sizes where they can handle the purge. 100% turns the limit off.</p>
+</div>
+<div class="filament-limit" id="extra-filament-row">
   <div class="row"><label for="extra_filament_percent">Extra tower filament</label><output for="extra_filament_percent" id="extra-filament-value">Auto</output></div>
   <input type="range" id="extra_filament_percent" min="-1" max="100" step="1" value="-1" aria-valuetext="Auto" aria-describedby="extra-filament-hint">
   <p class="hint" id="extra-filament-hint">Allows extra filament across the whole tower within the same allowed footprint. The percentage is based on how much filament the stock prime tower uses. Auto uses OrcaBricks’ default planning rules.</p>
@@ -4678,6 +4850,15 @@ input[type=number] {
    <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
   </svg>
   <span class="piece-copy"><b id="slope-name">45&deg; slope</b><small id="slope-desc"><strong>Top level only.</strong></small></span>
+ </label>
+ <label class="piece">
+  <input type="checkbox" id="allow_corner_slopes" aria-labelledby="corner-name" aria-describedby="corner-desc">
+  <svg viewBox="0 0 78 42" aria-hidden="true" focusable="false">
+   <path class="front" d="M9 36V32L37 18H51L55 32V36Z"/><path class="front" d="M55 32L69 24V28L55 36Z"/>
+   <path d="M55 32L51 18L65 10L69 24Z"/><path class="top" d="M37 18L51 10H65L51 18Z"/>
+   <path d="M45 11H57V14A6 2.5 0 0 1 45 14Z"/><ellipse class="front" cx="51" cy="11" rx="6" ry="2.5"/>
+  </svg>
+  <span class="piece-copy"><b id="corner-name">45&deg; corner slope</b><small id="corner-desc"><strong>Top level only.</strong> Caps a 4×4 stud tower with four 2×2 corners. Requires the 2×2 size.</small></span>
  </label>
  <label class="piece">
   <input type="checkbox" id="allow_round" aria-labelledby="round-name" aria-describedby="round-desc">
@@ -4824,6 +5005,8 @@ const scopeNote = document.getElementById('settings-scope');
 const box = document.getElementById('sizes');
 const extraFilament = document.getElementById('extra_filament_percent');
 const extraFilamentValue = document.getElementById('extra-filament-value');
+const sameSize = document.getElementById('same_size_percent');
+const sameSizeValue = document.getElementById('same-size-value');
 let saved = {};
 let savedSizes = [];
 let loaded = false;
@@ -4961,8 +5144,10 @@ for (const control of form.querySelectorAll('.tower-settings input[type=checkbox
     'Uses the prime tower to print bricks when you export or send G-code.';
   addSettingHelp(control, label, description);
 }
-addSettingHelp(extraFilament, form.querySelector('.filament-limit'),
+addSettingHelp(extraFilament, document.getElementById('extra-filament-row'),
   document.getElementById('extra-filament-hint').textContent);
+addSettingHelp(sameSize, document.getElementById('same-size-row'),
+  document.getElementById('same-size-hint').textContent);
 for (const control of form.querySelectorAll('.tuning-field input')) {
   const label = control.closest('label');
   const description = fieldHelp[control.id] ?? label.querySelector('small')?.textContent;
@@ -5045,6 +5230,14 @@ function showExtraFilament() {
 }
 extraFilament.addEventListener('input', showExtraFilament);
 
+function showSameSize() {
+  const value = sameSize.valueAsNumber;
+  const text = value >= 100 ? 'No limit' : `${value}%`;
+  sameSizeValue.value = text;
+  sameSize.setAttribute('aria-valuetext', text);
+}
+sameSize.addEventListener('input', showSameSize);
+
 function fill(config) {
   saved = config;
   const hasLegacyFinish = Object.hasOwn(config, 'finish_last_brick') || Object.hasOwn(config, 'extra_finish_visits');
@@ -5059,6 +5252,10 @@ function fill(config) {
       const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
       el.value = Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : -1;
       showExtraFilament();
+    } else if (el === sameSize) {
+      const percent = typeof value === 'string' && value.trim() ? Number(value) : value;
+      el.value = Number.isInteger(percent) && percent >= 20 && percent <= 100 ? percent : D[key];
+      showSameSize();
     } else if (el.type === 'checkbox') {
       el.checked = settingEnabled(value);
     } else {
@@ -5078,7 +5275,7 @@ function read() {
     if (!el) continue;
     if (el === extraFilament) config[key] = el.valueAsNumber < 0 ? null : el.valueAsNumber;
     else if (el.type === 'checkbox') config[key] = el.checked;
-    else if (el.type === 'number') config[key] = el.valueAsNumber;
+    else if (el.type === 'number' || el === sameSize) config[key] = el.valueAsNumber;
     else config[key] = el.value;
   }
   // Keep an old explicit last-purge cutoff when the user leaves finishing off.

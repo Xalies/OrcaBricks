@@ -1,24 +1,31 @@
 OrcaBricks for other slicers
 ============================
 
-Use this package with Bambu Studio, Snapmaker Orca, and other slicers that
-can pass G-code with a supported prime tower to a post-processing script.
-OrcaBricks turns part of that tower into stackable pieces. The pieces you
-get depend on the tower size and how much filament is purged on each layer.
+Use this package in Snapmaker Orca and other OrcaSlicer forks, as well as
+Bambu Studio. It works with slicers that can pass G-code with a supported
+prime tower to a post-processing script.
 
-Set up the post-processing script
----------------------------------
+Set it up
+---------
 
-1. Extract the whole ZIP into a folder you can write to. Keep the files
-   together. Install Python 3.12 or newer if needed.
+1. Extract the whole ZIP into a folder you can write to, such as
+   C:\OrcaBricks, and keep the files together.
+
+2. Install Python 3.12 or newer.
    https://www.python.org/downloads/
 
-2. In Bambu Studio or an OrcaSlicer fork, open Prepare, turn on Advanced,
-   then look under Others for Post-processing scripts. In another slicer,
-   look for the equivalent field and check how it passes the G-code path.
+3. Find your Python path. Run the line for your system in a terminal and copy
+   the path it prints.
 
-3. Paste one command below as a single line. Replace the example paths with
-   your own and keep the quotes. The slicer adds the G-code path.
+   Windows
+   py -3 -c "import sys; print(sys.executable)"
+
+   macOS or Linux
+   python3 -c "import sys; print(sys.executable)"
+
+4. Turn on Advanced. In the Others tab, scroll down to Post-processing scripts
+   and paste the command for your system as a single line. Keep the quotes but
+   use your own paths.
 
    Windows
    "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
@@ -26,39 +33,37 @@ Set up the post-processing script
    macOS or Linux
    "/usr/local/bin/python3" "/home/alex/OrcaBricks/OrcaBricks_any.py" --config "/home/alex/OrcaBricks/OrcaBricks-settings.json" --preview "/home/alex/OrcaBricks/OrcaBricks-preview.html"
 
-   To find the Python path on Windows, run this in a terminal.
-   py -3 -c "import sys; print(sys.executable)"
+5. Turn on Prime tower and slice your multicolour plate, then print or export
+   the G-code.
 
-   On macOS or Linux, run this in a terminal.
-   python3 -c "import sys; print(sys.executable)"
-
-4. Enable Prime tower, slice a multicolour print, then export the sliced
-   file. In Bambu Studio, use Export plate sliced file. You can save your
-   print preset to keep the command for next time.
+6. Open OrcaBricks-preview.html to see the pieces or why conversion was skipped
+   or failed. Some slicers keep showing the stock tower in their built-in
+   preview.
 
 Change settings
 ---------------
 
-On Windows, double-click OrcaBricks-Configuration.cmd. It opens your
-browser with OrcaBricks-settings.json loaded. Keep the launcher window open
-while editing and click Save changes to update the file.
+On Windows, open OrcaBricks-Configuration.cmd. Keep its window open while you
+edit, then click Save changes.
 
-You can also open OrcaBricks-config.html in Chrome or Edge. Click Open JSON,
-choose OrcaBricks-settings.json, then make your edits and click Save changes.
-Allow file access if asked. A text editor also works for editing the JSON.
-The slicer reads that file on the next run through --config.
+On any system, you can open OrcaBricks-config.html in Chrome or Edge instead.
+Click Open JSON, choose OrcaBricks-settings.json, make your edits and click
+Save changes.
 
-View the result
+The defaults are a good place to start. Hover over any setting for help. These
+are the ones worth knowing.
+
+* Extra tower filament: how much more filament the tower can use than the
+  stock one. Set it to 0% to stay within the stock amount.
+* Same-size limit: stops one size from taking over the tower. Set it to 100%
+  to turn it off.
+* Piece types and Piece sizes: choose which pieces the tower can use.
+* Stud fit clearance: raise it a little if the sockets are too tight on other
+  bricks.
+* Gap on top of bricks and Gap under bricks: a larger gap makes the levels
+  easier to snap apart.
+
+Help and source
 ---------------
 
-Open OrcaBricks-preview.html after the script runs. It shows the pieces it
-planned or explains why it kept the original tower. The report stays in the
-path given by --preview and reflects the latest run. Your slicer's own
-preview may still show the stock tower.
-
-Project source and issues
 https://github.com/Xalies/OrcaBricks
-
-Slicer references for the post-processing field
-https://www.orcaslicer.com/wiki/print_settings/others/others_settings_post_processing_scripts
-https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/Tab.cpp#L3196-L3208

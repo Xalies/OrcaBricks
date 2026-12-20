@@ -1,6 +1,6 @@
 # OrcaBricks
 
-OrcaBricks turns the prime tower from a multicolour print into stackable bricks, plates, and tiles. It aims to stay close to the stock tower’s size and filament use. The printer’s purge comes first, so the piece mix and fit vary by print, and some cleanup may be needed.
+OrcaBricks turns the prime tower from a multicolour print into stackable bricks, plates, tiles, and slopes. It aims to stay close to the stock tower’s size and filament use. The printer’s purge comes first, so the piece mix and fit vary by print, and some cleanup may be needed.
 
 <p align="center">
   <img src="images/dragon-brick-tower.jpg" width="480" alt="A printed dragon beside its brick prime tower, with loose printed bricks in front of them">
@@ -53,8 +53,9 @@ The defaults are a good place to start. Hover over any setting for help.
 | --- | --- |
 | **Extra tower filament** | How much more filament the tower can use than the stock one. Set it to **0%** to stay within the stock amount. More filament can turn more of the tower into bricks. |
 | **Prefer smaller bricks** | Makes more small pieces, in a mix of sizes. |
+| **Same-size limit** | Stops one size from taking over the tower. At the default `50%`, it aims for no more than half the pieces being the same size, such as 2x4. Set it to `100%` to turn it off. |
 | **Finish the top block** | Uses a little extra filament to complete the top pieces. This doesn’t count toward the limit above. |
-| **Piece types** and **Piece sizes** | Choose which pieces the tower can use. |
+| **Piece types** and **Piece sizes** | Choose which pieces the tower can use. **45° corner slope** tops a 4×4 stud tower with four 2×2 corners when the last colour changes leave enough room. |
 | **Stud fit clearance** | Raise it a little if the sockets are too tight on other bricks. |
 | **Gap on top of bricks** and **Gap under bricks** | A larger gap makes the levels easier to snap apart. A smaller one holds the tower together better. |
 | **Tower Z offset** | Prints the tower slightly closer to the bed so it sticks better. The default is `-0.05`, and it’s reduced on first layers thinner than 0.2 mm. Set it to `0` if the bottom bricks look squashed. |
@@ -73,7 +74,7 @@ OrcaBricks keeps your original G-code if it can’t make bricks, so the print st
 
 ## Print the pieces on their own
 
-You can also download the pieces as [STLs for printing](reference-pieces/OrcaBricks-reference-pieces.zip) or [STEP models for CAD](reference-pieces/OrcaBricks-reference-step.zip). They’re the same sizes the plugin makes by default, so one 2×4 is a quick way to check the fit on your printer. See the [piece list](reference-pieces/) for all 42.
+You can also download the pieces as [STLs for printing](reference-pieces/OrcaBricks-reference-pieces.zip) or [STEP models for CAD](reference-pieces/OrcaBricks-reference-step.zip). They’re the same sizes the plugin makes by default, so one 2×4 is a quick way to check the fit on your printer. See the [piece list](reference-pieces/) for all 43.
 
 OrcaBricks is a work in progress. Contributions are welcome.
 
