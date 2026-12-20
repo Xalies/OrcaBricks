@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.8.0"
+# version = "0.8.1"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from typing import NamedTuple
 
-PLUGIN_VERSION = "0.8.0"
+PLUGIN_VERSION = "0.8.1"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -2716,6 +2716,20 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             b.start = first
             b.pre = True
         prev_end = b.end
+
+    # OrcaSlicer 2.6 unloads the last tool at the end of the print, even when the tower stopped
+    # lower down. That short line isn't a tower layer and would string in the air above the bricks.
+    unload = max(blocks, key=lambda q: q.start, default=None)
+    if (unload is not None and unload.last_extrusion >= 0 and unload.last_extrusion in cp_lines
+            and last_model_extrusion <= unload.last_extrusion
+            and not any(unload.start <= i < unload.end for i in tool_change_lines)
+            and unload.layer > max((b.layer for b in blocks if b is not unload and b.last_print >= 0), default=unload.layer) + 1):
+        for i in range(unload.start, unload.end):
+            cp_lines.discard(i)
+            if i in block_moves:
+                block_moves[i]["cp"] = False
+        unload.e_in = 0.0
+        unload.last_extrusion = unload.last_print = -1
 
     last_tower = max((b.layer for b in blocks if b.e_in > 0), default=0)
     stock_layers = {b.layer for b in blocks if b.last_print >= 0}
