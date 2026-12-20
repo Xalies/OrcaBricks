@@ -16,7 +16,7 @@
   "line_width": 0.45,
   "brick_speed": 40,
   "first_layer_speed": 20,
-  "tower_z_offset": 0,
+  "tower_z_offset": -0.05,
   "bridge_speed": 0,
   "travel_speed": 150,
   "max_purge_speed": 150,

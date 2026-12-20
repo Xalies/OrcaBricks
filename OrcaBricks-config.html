@@ -545,7 +545,7 @@ input[type=number] {
 </form>
 <div class="setting-tooltip" id="orca-setting-help" aria-hidden="true" hidden></div>
 <script>
-const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "underside_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": 0.0, "z_lift": 0.6};
+const D = {"enabled": true, "allow_mixed_materials": false, "brick_sizes": "2x4,2x3,2x2,1x4,1x3,1x2,1x1", "prefer_smaller_bricks": false, "allow_medium_bricks": true, "allow_plates": true, "allow_4x4_plates": false, "allow_round_4x4_plates": false, "allow_tiles": true, "allow_slopes": true, "allow_round": true, "alternate_levels": true, "finish_top_block": true, "extra_filament_percent": null, "line_width": 0.45, "brick_speed": 40.0, "first_layer_speed": 20.0, "bridge_speed": 0.0, "travel_speed": 150.0, "max_purge_speed": 150.0, "brick_gap": 1.0, "breakaway_gap": 0.4, "underside_gap": 0.25, "capped_stud_lift": 0.05, "spacer_stud_relief": 0.15, "spacer_density": 0.25, "spacer_interface_density": 0.5, "scaffold_density": 0.15, "scaffold_side_clearance": 0.25, "scaffold_brick_extra_g": 0.75, "stud_clearance": 0.06, "stud_diameter": 4.98, "stud_height": 1.7, "stud_tip_radius": 0.2, "socket_depth": 2.3, "socket_entry_layers": 2, "socket_mouth_relief": 0.0, "deck_thickness": 1.0, "spacer_clearance": 0.6, "brim_loops": 3, "max_hidden_flow": 1.5, "footprint_grow": 0.0, "tower_z_offset": -0.05, "z_lift": 0.6};
 const lastPreview = null;
 if (lastPreview) {
   const [filename, levels] = lastPreview;
@@ -708,7 +708,7 @@ const fieldHelp = {
   brim_loops: 'Minimum number of loops around the tower on the bed.',
   brick_speed: 'Target speed for printing the brick between purge moves.',
   first_layer_speed: 'Speed limit for the first layer of each piece, including the layer on the bed.',
-  tower_z_offset: 'Adds to the slicer’s Z offset for the whole tower. A negative value like −0.05 mm brings it closer to the bed.',
+  tower_z_offset: 'Adds to the slicer’s Z offset for the whole tower. A negative value brings it closer to the bed. It’s reduced on first layers thinner than 0.2 mm.',
   max_purge_speed: 'Upper speed limit while dispensing purge material onto the tower.',
   z_lift: 'How far the nozzle lifts to travel above the printed tower.',
   brick_gap: 'Horizontal gap between neighbouring pieces on the same level.',

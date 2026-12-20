@@ -27,6 +27,7 @@ PLUGIN_VERSION = "0.7.11"
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
 DECK_T = 1.0
+Z_OFFSET_LAYER = 0.2  # Scale a negative tower Z offset down on first layers thinner than this.
 SOCKET_D = 2.3  # Leave room for the studs and a little sag inside the socket.
 
 
@@ -73,7 +74,7 @@ DEFAULTS: dict = {
     "brim_loops": 3,
     "max_hidden_flow": 1.5,
     "footprint_grow": 0.0,
-    "tower_z_offset": 0.0,
+    "tower_z_offset": -0.05,
     "z_lift": 0.6,
 }
 
@@ -2702,9 +2703,13 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
                 z_offset = profile_z_offset
 
     manual_z_offset = st["tower_z_offset"]
+    first_layer_z = zs[0][0]
+    eased_z_offset = manual_z_offset < 0 and 0 < first_layer_z < Z_OFFSET_LAYER - 1e-6
+    if eased_z_offset:
+        # A thin first layer has less room to squash.
+        manual_z_offset *= first_layer_z / Z_OFFSET_LAYER
     tower_z_offset = z_offset + manual_z_offset
     if manual_z_offset < 0:
-        first_layer_z = zs[0][0]
         stock_first_z = first_layer_z + z_offset
         if (round(first_layer_z + manual_z_offset, 3) <= 0
                 or (stock_first_z > 0 and round(first_layer_z + tower_z_offset, 3) <= 0)):
@@ -3420,6 +3425,8 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
         notes.append("alternated the levels")
     if auto_grow:
         notes.append(f"grew the tower {auto_grow:.2f} mm per side to make room")
+    if eased_z_offset:
+        notes.append(f"eased the tower Z offset to {manual_z_offset:.3f} mm for the thin first layer")
     jobs, elem_cells, worst = result.jobs, result.bricks, result.worst
     decked = {spec.elem for spec in specs.values() if spec.region == "deck"}
     if any(spec.region == "studs" and spec.elem not in decked and elem_cells[spec.elem] for spec in specs.values()):
@@ -4942,7 +4949,7 @@ const fieldHelp = {
   brim_loops: 'Minimum number of loops around the tower on the bed.',
   brick_speed: 'Target speed for printing the brick between purge moves.',
   first_layer_speed: 'Speed limit for the first layer of each piece, including the layer on the bed.',
-  tower_z_offset: 'Adds to the slicer’s Z offset for the whole tower. A negative value like −0.05 mm brings it closer to the bed.',
+  tower_z_offset: 'Adds to the slicer’s Z offset for the whole tower. A negative value brings it closer to the bed. It’s reduced on first layers thinner than 0.2 mm.',
   max_purge_speed: 'Upper speed limit while dispensing purge material onto the tower.',
   z_lift: 'How far the nozzle lifts to travel above the printed tower.',
   brick_gap: 'Horizontal gap between neighbouring pieces on the same level.',
