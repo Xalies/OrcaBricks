@@ -24,11 +24,12 @@ Set it up
    python3 -c "import sys; print(sys.executable)"
 
 4. Turn on Advanced. In the Others tab, scroll down to Post-processing scripts
-   and paste the command for your system as a single line. Keep the quotes but
-   use your own paths.
+   and paste the command for your system as a single line. Keep the quotes,
+   but replace the first path with the Python path from step 3 and the others
+   with the folder you extracted the ZIP to.
 
    Windows
-   "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
+   "C:\Users\you\AppData\Local\Programs\Python\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
 
    macOS or Linux
    "/usr/local/bin/python3" "/home/alex/OrcaBricks/OrcaBricks_any.py" --config "/home/alex/OrcaBricks/OrcaBricks-settings.json" --preview "/home/alex/OrcaBricks/OrcaBricks-preview.html"
@@ -39,6 +40,9 @@ Set it up
 6. Open OrcaBricks-preview.html to see the pieces or why conversion was skipped
    or failed. Some slicers keep showing the stock tower in their built-in
    preview.
+
+   If the slicer says the post-processing script does not exist, the Python
+   path is wrong. Check it against step 3.
 
 Change settings
 ---------------

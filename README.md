@@ -19,13 +19,15 @@ Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Ba
    * Windows: `py -3 -c "import sys; print(sys.executable)"`
    * macOS or Linux: `python3 -c "import sys; print(sys.executable)"`
 
-4. **Edit the command.** Turn on **Advanced**. In the **Others** tab, scroll down to **Post-processing scripts** and paste this (for Windows), keeping the quotes but using your own paths.
+4. **Edit the command.** Turn on **Advanced**. In the **Others** tab, scroll down to **Post-processing scripts** and paste this (for Windows). Keep the quotes, but replace the first path with the Python path from step 3 and the others with the folder you extracted the ZIP to.
 
    ```text
-   "C:\Program Files\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
+   "C:\Users\you\AppData\Local\Programs\Python\Python312\python.exe" "C:\OrcaBricks\OrcaBricks_any.py" --config "C:\OrcaBricks\OrcaBricks-settings.json" --preview "C:\OrcaBricks\OrcaBricks-preview.html"
    ```
 
 5. Turn on **Prime tower** and slice your multicolour plate, then print or export the G-code. Open `OrcaBricks-preview.html` to see the pieces or why conversion was skipped or failed. Some slicers keep showing the stock tower in their built-in preview.
+
+   If the slicer says the post-processing script does not exist, the Python path is wrong. Check it against step 3.
 
 To edit the config, open `OrcaBricks-config.html` in your browser and use **Open JSON** to select a settings file. On Windows you can also just open `OrcaBricks-Configuration.cmd`.
 
