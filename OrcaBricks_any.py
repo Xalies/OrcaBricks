@@ -6,7 +6,7 @@
 # name = "OrcaBricks Prime Tower"
 # description = "Turns prime towers into stackable bricks. Limit extra filament or favour smaller pieces, then preview after export. Get an HTML report if conversion is skipped or fails."
 # author = "Sonny Gilbert"
-# version = "0.8.2"
+# version = "0.8.3"
 # ///
 
 # Turn prime-tower purge into a stack of printable bricks.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from typing import NamedTuple
 
-PLUGIN_VERSION = "0.8.2"
+PLUGIN_VERSION = "0.8.3"
 
 STUD_H = 1.7
 STUD_TIP_RADIUS = 0.2
@@ -61,6 +61,7 @@ DEFAULTS: dict = {
     "spacer_stud_relief": 0.15,
     "spacer_density": 0.25,
     "spacer_interface_density": 0.5,
+    "brick_density": 0.4,
     "scaffold_density": 0.15,
     "scaffold_side_clearance": 0.25,
     "scaffold_brick_extra_g": 0.75,
@@ -96,6 +97,7 @@ TUNING_LIMITS = {
     "socket_entry_layers": (0, math.inf),
     "spacer_density": (0.05, 1.0),
     "spacer_interface_density": (0.05, 1.0),
+    "brick_density": (0.1, 1.0),
     "scaffold_density": (0.05, 1.0),
     "scaffold_side_clearance": (0.0, 1.0),
     "scaffold_brick_extra_g": (0.0, math.inf),
@@ -243,7 +245,6 @@ MAX_AUTO_GROW = 1.0
 AUTO_GROW_STEP = 0.05
 AUTO_GROW_CLEARANCE = 1.0
 # The brick's fit never changes. Its inner fill and layer heights follow the purge.
-MIN_BODY_DENSITY = 0.4
 MIN_LAYER_SCALE = 0.7
 MAX_LAYER_SCALE = 1.15
 SOCKET_FLOW_TARGET = 1.25
@@ -843,7 +844,7 @@ class LayerSpec:
 def lightest_body(spec, st):
     # Keep the layers that bridge the sockets solid.
     if spec.region == "cavity" and not spec.socket_roof and spec.v >= st["socket_depth"] + 2 * spec.t:
-        return MIN_BODY_DENSITY
+        return st["brick_density"]
     return 1.0
 
 
@@ -4940,6 +4941,7 @@ input[type=number] {
   <details>
     <summary>Fill and support</summary>
     <div class="tuning-grid">
+      <label class="tuning-field">Brick density<input type="number" min="0.1" max="1" step="0.01" id="brick_density" required><small>Lowest fill inside the bricks. 0.4 = 40%. Purge can raise it.</small></label>
       <label class="tuning-field">Scaffold density<input type="number" min="0.05" max="1" step="0.01" id="scaffold_density" required><small>Fill inside the support around the bricks.</small></label>
       <label class="tuning-field">Scaffold side clearance (mm)<input type="number" min="0" max="1" step="0.01" id="scaffold_side_clearance" required><small>Extra horizontal gap where scaffold meets a brick. Narrow supports may use less.</small></label>
       <label class="tuning-field">Extra filament for replacing scaffold (g)<input type="number" min="0" step="0.01" id="scaffold_brick_extra_g" required><small>Extra grams available to replace scaffold with bricks in Auto. A percentage limit applies instead.</small></label>
