@@ -10,7 +10,7 @@ OrcaBricks turns the prime tower from a multicolour print into stackable bricks,
 
 ## Manual setup for OrcaSlicer forks and other slicers
 
-Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
+Use this setup in ***Snapmaker Orca** and other OrcaSlicer forks, as well as **Bambu Studio**. It works with slicers that can pass G-code with a supported prime tower to a post-processing script.
 
 1. **Download the files.** Get `OrcaBricks-<version>.zip` from the [latest release](https://github.com/Xalies/OrcaBricks/releases/latest). Extract the whole ZIP into a folder you can write to, such as `C:\OrcaBricks`, and keep the files together.
 2. **Install Python.** You need [Python 3.12 or newer](https://www.python.org/downloads/).
@@ -30,6 +30,8 @@ Use this setup in **Snapmaker Orca** and other OrcaSlicer forks, as well as **Ba
    If the slicer says the post-processing script does not exist, the Python path is wrong. Check it against step 3.
 
 To edit the config, open `OrcaBricks-config.html` in your browser and use **Open JSON** to select a settings file. On Windows you can also just open `OrcaBricks-Configuration.cmd`.
+
+*Please note theres a bug in Snapmaker Orca that skips post processing scripts when trying to print directly, it works when exporting only 
 
 ## Install in OrcaSlicer
 
