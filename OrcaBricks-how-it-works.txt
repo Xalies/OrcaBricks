@@ -188,6 +188,8 @@ raised above the tower top and moved back over the model. These layers are
 skipped when the export cools the nozzle before its end G-code, uses
 relative XYZ there, or has no custom end block after the last layer. Like
 other finishing paths, they do not count against Extra tower filament.
+They stop at the printer's height limit (printable_height or max_print_height),
+which can leave the top piece unfinished.
 
 5. Geometry, extrusion and material limits
 
