@@ -909,6 +909,9 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, under_gap, fit_hei
             mid = (max(top, base) + z) / 2 - base
             if mid >= H + stud_h:
                 return i, out
+            if i >= settings.get("_post_first", math.inf) and z > settings["_post_max_z"] + 1e-6:
+                # The gaps can hold the tower above the model, so check its real height.
+                break
             if mid < deck_start:
                 region = "cavity"
             elif mid < H:
@@ -1050,7 +1053,7 @@ def plan_layers(layers, last_tower, max_layer, settings, gap, under_gap, fit_hei
             specs[s.idx] = s
         if end is None:
             if max_layer == len(layers) - 1:
-                why = "print ended"
+                why = "reached the printer's height limit" if sp[-1].idx < max_layer else "print ended"
             elif settings.get("_stop_at_last_purge"):
                 why = "stopped at the last purge layer"
             elif settings["finish_top_block"]:
@@ -2821,6 +2824,12 @@ def _process_gcode(text, raw_settings, config_lookup, *, auto_grow=0.0, room=Non
             t_post = min(max(zs[-1][1], 0.04), 1.0)
         n_post = math.ceil((BRICK_H + st["stud_height"] + 2 * max(gap, under_gap) + 1.0) / t_post)
         z_top = zs[-1][0]
+        heights = (flist(key, 0.0)[0] for key in ("printable_height", "max_print_height"))
+        max_height = next((h for h in heights if math.isfinite(h) and h > 0), None)
+        if max_height is not None:
+            # Leave room for the nozzle to lift above the finished tower.
+            st["_post_first"] = post_first
+            st["_post_max_z"] = max_height - tower_z_offset - max(st["z_lift"], 0.15, *st["_ret"]["zhop"])
         zs.extend((z_top + t_post * (k + 1), t_post) for k in range(n_post))
         max_layer = len(zs) - 1
 
